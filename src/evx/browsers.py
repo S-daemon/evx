@@ -350,7 +350,9 @@ def _cdp_get_cookies_via_browser_ws(host, port, ws_path):
                          if t.get("type") == "page"
                          and "muse.ai" in t.get("url", "")), None)
             if page is None:
-                raise CookieError("no muse.ai page open in the browser")
+                raise CookieError(
+                    f"no muse.ai page open in the browser "
+                    f"({len(targets)} targets)")
             session = call("Target.attachToTarget",
                            {"targetId": page["id"], "flatten": True}).get("sessionId")
             if not session:
@@ -502,14 +504,18 @@ def cdp_get_cookies(port=9222, host=None):
     hosts = [host] if host else _cdp_hosts()
     targets = devtools_browser_targets()
     targets.sort(key=lambda t: t[0] != port)
+    ws_errors = []
     for p, path, _d in targets:
         for h in hosts:
             try:
                 return _cdp_get_cookies_via_browser_ws(h, p, path)
-            except CookieError:
+            except CookieError as e:
+                ws_errors.append(f"{h}:{p}{path} ({e})")
                 continue
+    detail = ("; browser WebSocket also failed: " + "; ".join(ws_errors)
+              if ws_errors else "; no DevToolsActivePort file found")
     raise CookieError(
-        f"no browser reachable on CDP port {port} ({http_err})")
+        f"no browser reachable on CDP port {port} ({http_err}){detail}")
 
 
 def read_any_browser(cdp_host=None):

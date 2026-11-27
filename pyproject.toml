@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evx"
-version = "0.2.6"
+version = "0.2.7"
 description = "A terminal client for your personal muse.ai agent"
 requires-python = ">=3.10"
 dependencies = ["curl_cffi"]

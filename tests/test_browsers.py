@@ -215,6 +215,24 @@ class CdpTests(unittest.TestCase):
         ws_url = fake_ws.connect.call_args.args[0]
         self.assertEqual(ws_url, "ws://127.0.0.1:9222/devtools/browser/abc")
 
+    def test_error_includes_browser_websocket_reason(self):
+        """When the WS fallback also fails, the error says why."""
+        fake_ws = mock.Mock()
+        fake_ws.connect.side_effect = Exception("ws refused")
+        with mock.patch("evx.browsers.find_cdp_endpoint",
+                        side_effect=CookieError("http dead")), \
+             mock.patch("evx.browsers.devtools_browser_targets",
+                        return_value=[(9222, "/devtools/browser/abc", "C:\\Edge")]), \
+             mock.patch("evx.browsers._cdp_hosts",
+                        return_value=["127.0.0.1"]), \
+             mock.patch("curl_cffi.requests.WebSocket", return_value=fake_ws):
+            with self.assertRaises(CookieError) as cm:
+                browsers.cdp_get_cookies(port=9222)
+        msg = str(cm.exception)
+        self.assertIn("http dead", msg)
+        self.assertIn("browser WebSocket also failed", msg)
+        self.assertIn("ws refused", msg)
+
     def test_discovers_port_from_devtools_active_port(self):
         """9222 silent, but a DevToolsActivePort file says 9333."""
         fake_targets = [{"type": "page",

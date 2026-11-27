@@ -70,7 +70,8 @@ That is the next module (`gateway.py`), not this one.
   `/devtools/browser/<guid>`), lists the targets with
   `Target.getTargets`, attaches to the muse.ai page and reads its
   cookies there — the same endpoint Puppeteer and the DevTools MCP
-  server use. When the requested port does not
+  server use. When the WebSocket path also fails, the error says why
+  for every host tried. When the requested port does not
   answer, evx also reads the `DevToolsActivePort` file in every
   Chromium user-data dir (first line = the port) and tries that port
   — that is how a session enabled from `edge://inspect` (Remote
