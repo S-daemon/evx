@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "evx"
+version = "0.1.0"
+description = "A terminal client for your personal muse.ai agent"
+requires-python = ">=3.10"
+dependencies = ["curl_cffi"]
+
+[project.scripts]
+evx = "evx.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/evx"]

@@ -1,0 +1,14 @@
+# Entorno y compilados
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Sesion: NUNCA se sube. Son el login del usuario.
+*.config/evx/
+cookies.txt
+session.json
+tokens.json
+
+# Sistema
+.DS_Store
