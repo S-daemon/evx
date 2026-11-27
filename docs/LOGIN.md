@@ -64,7 +64,13 @@ That is the next module (`gateway.py`), not this one.
   is not confused with a server that accepts TCP but returns
   nothing. The probe tries /json/version first and then /json/list:
   some Edge builds answer 404 with an empty body on /json/version
-  while still serving the targets list. When the requested port does not
+  while still serving the targets list. When every /json/* endpoint
+  answers 404, evx connects directly to the browser WebSocket from
+  the DevToolsActivePort file (second line,
+  `/devtools/browser/<guid>`), lists the targets with
+  `Target.getTargets`, attaches to the muse.ai page and reads its
+  cookies there — the same endpoint Puppeteer and the DevTools MCP
+  server use. When the requested port does not
   answer, evx also reads the `DevToolsActivePort` file in every
   Chromium user-data dir (first line = the port) and tries that port
   — that is how a session enabled from `edge://inspect` (Remote

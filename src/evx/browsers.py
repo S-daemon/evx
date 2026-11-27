@@ -302,6 +302,89 @@ def _cdp_get_cookies_from(host, port):
     return jar, f"cdp ({host}:{port})"
 
 
+def _ws_call(ws, call_id, method, params=None, session_id=None):
+    """One CDP call over an open WebSocket; returns the result dict."""
+    msg = {"id": call_id, "method": method}
+    if params is not None:
+        msg["params"] = params
+    if session_id is not None:
+        msg["sessionId"] = session_id
+    ws.send(json.dumps(msg).encode())
+    while True:
+        try:
+            raw, _ = ws.recv(timeout=10)
+        except Exception as e:  # noqa: BLE001
+            raise CookieError(f"CDP {method} timed out ({e})")
+        data = json.loads(raw)
+        if data.get("id") == call_id:
+            if "error" in data:
+                raise CookieError(f"CDP {method} failed: {data['error']}")
+            return data.get("result") or {}
+
+
+def _cdp_get_cookies_via_browser_ws(host, port, ws_path):
+    """(jar, source) through the browser WebSocket, no HTTP endpoints.
+
+    Some Edge builds answer 404 on every /json/* endpoint while the
+    WebSocket from the DevToolsActivePort file still works. Lists the
+    targets, attaches to the muse.ai page and reads its cookies.
+    """
+    from curl_cffi.requests import WebSocket
+    ws_url = f"ws://{host}:{port}{ws_path}"
+    ws = WebSocket()
+    try:
+        try:
+            ws.connect(ws_url, timeout=10)
+        except Exception as e:  # noqa: BLE001
+            raise CookieError(f"could not open the browser WebSocket ({e})")
+        call_id = 0
+
+        def call(method, params=None, session_id=None):
+            nonlocal call_id
+            call_id += 1
+            return _ws_call(ws, call_id, method, params, session_id)
+
+        try:
+            targets = call("Target.getTargets").get("targetInfos", [])
+            page = next((t for t in targets
+                         if t.get("type") == "page"
+                         and "muse.ai" in t.get("url", "")), None)
+            if page is None:
+                raise CookieError("no muse.ai page open in the browser")
+            session = call("Target.attachToTarget",
+                           {"targetId": page["id"], "flatten": True}).get("sessionId")
+            if not session:
+                raise CookieError("could not attach to the muse.ai tab")
+            try:
+                call("Network.enable", session_id=session)
+                cookies = call("Network.getAllCookies",
+                               session_id=session).get("cookies", [])
+            finally:
+                try:
+                    call("Target.detachFromTarget", {"sessionId": session})
+                except CookieError:
+                    pass
+        except CookieError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise CookieError(f"browser WebSocket failed ({e})")
+    finally:
+        try:
+            ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+    jar = [{"name": c["name"], "domain": c["domain"], "path": c.get("path", "/"),
+            "secure": bool(c.get("secure")),
+            "expires": int(c.get("expires", 0) or 0), "value": c.get("value", "")}
+           for c in cookies
+           if c.get("domain") in ("muse.ai", ".muse.ai")]
+    now = time.time()
+    jar = [c for c in jar if not c["expires"] or c["expires"] > now]
+    if not any(c["name"] == "hatch_sess" and c["value"] for c in jar):
+        raise CookieError("no muse.ai login (hatch_sess) in the running browser")
+    return jar, f"cdp browser ws ({host}:{port})"
+
+
 def _user_data_dirs():
     """User Data dirs of every Chromium profile found (deduped)."""
     dirs = []
@@ -315,6 +398,27 @@ def _user_data_dirs():
     return dirs
 
 
+def devtools_browser_targets():
+    """(port, ws_path, user-data-dir) from DevToolsActivePort files.
+
+    Line 1 is the port, line 2 is the browser WebSocket path
+    (/devtools/browser/<guid>). This is the endpoint Puppeteer and the
+    DevTools MCP server connect to directly.
+    """
+    found = []
+    for d in _user_data_dirs():
+        try:
+            with open(os.path.join(d, "DevToolsActivePort")) as fh:
+                lines = fh.read().splitlines()
+            port = int(lines[0].strip())
+            path = lines[1].strip()
+        except (OSError, ValueError, IndexError):
+            continue
+        if (port, path, d) not in found:
+            found.append((port, path, d))
+    return found
+
+
 def devtools_active_ports():
     """(port, user-data-dir) pairs from DevToolsActivePort files.
 
@@ -323,16 +427,7 @@ def devtools_active_ports():
     the port when it is not the usual 9222 (e.g. enabled from
     edge://inspect instead of the command line).
     """
-    found = []
-    for d in _user_data_dirs():
-        try:
-            with open(os.path.join(d, "DevToolsActivePort")) as fh:
-                port = int(fh.readline().strip())
-        except (OSError, ValueError):
-            continue
-        if (port, d) not in found:
-            found.append((port, d))
-    return found
+    return [(p, d) for p, _path, d in devtools_browser_targets()]
 
 
 def _get_json(url):
@@ -393,10 +488,28 @@ def cdp_get_cookies(port=9222, host=None):
     decrypts its own cookies, so app-bound encryption is not a problem.
     When `host` is not given, loopback is tried first, then the Windows
     host IP (WSL). When the requested port does not answer, any port
-    recorded in a DevToolsActivePort file is tried.
+    recorded in a DevToolsActivePort file is tried. When every /json/*
+    endpoint answers 404 (some Edge builds), the browser WebSocket from
+    the DevToolsActivePort file is used instead.
     """
-    host, port = find_cdp_endpoint(port, host)
-    return _cdp_get_cookies_from(host, port)
+    http_err = None
+    try:
+        host, port = find_cdp_endpoint(port, host)
+        return _cdp_get_cookies_from(host, port)
+    except CookieError as e:
+        # The `as` target is deleted when the block exits, so keep a copy.
+        http_err = e
+    hosts = [host] if host else _cdp_hosts()
+    targets = devtools_browser_targets()
+    targets.sort(key=lambda t: t[0] != port)
+    for p, path, _d in targets:
+        for h in hosts:
+            try:
+                return _cdp_get_cookies_via_browser_ws(h, p, path)
+            except CookieError:
+                continue
+    raise CookieError(
+        f"no browser reachable on CDP port {port} ({http_err})")
 
 
 def read_any_browser(cdp_host=None):

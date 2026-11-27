@@ -187,6 +187,34 @@ class CdpTests(unittest.TestCase):
         self.assertEqual([c["value"] for c in jar if c["name"] == "hatch_sess"],
                          ["SESS-LIST"])
 
+    def test_reads_cookies_via_browser_websocket(self):
+        """Both /json/* endpoints 404, but the browser WebSocket works."""
+        fake_ws = mock.Mock()
+        fake_ws.recv.side_effect = [
+            (json.dumps({"id": 1, "result": {"targetInfos": [
+                {"id": "T1", "type": "page", "url": "https://muse.ai/chat"}]}}), None),
+            (json.dumps({"id": 2, "result": {"sessionId": "S1"}}), None),
+            (json.dumps({"id": 3, "result": {}}), None),
+            (json.dumps({"id": 4, "result": {"cookies": [
+                {"name": "hatch_sess", "value": "SESS-WS", "domain": ".muse.ai",
+                 "path": "/", "secure": True, "expires": 4102444800}]}}), None),
+            (json.dumps({"id": 5, "result": {}}), None),
+        ]
+        with mock.patch("evx.browsers.find_cdp_endpoint",
+                        side_effect=CookieError("http dead")), \
+             mock.patch("evx.browsers.devtools_browser_targets",
+                        return_value=[(9222, "/devtools/browser/abc", "C:\\Edge")]), \
+             mock.patch("evx.browsers._cdp_hosts",
+                        return_value=["127.0.0.1"]), \
+             mock.patch("curl_cffi.requests.WebSocket", return_value=fake_ws):
+            jar, source = browsers.cdp_get_cookies(port=9222)
+        self.assertEqual([c["value"] for c in jar if c["name"] == "hatch_sess"],
+                         ["SESS-WS"])
+        self.assertIn("browser ws", source)
+        # The browser WebSocket URL came from the DevToolsActivePort file.
+        ws_url = fake_ws.connect.call_args.args[0]
+        self.assertEqual(ws_url, "ws://127.0.0.1:9222/devtools/browser/abc")
+
     def test_discovers_port_from_devtools_active_port(self):
         """9222 silent, but a DevToolsActivePort file says 9333."""
         fake_targets = [{"type": "page",
