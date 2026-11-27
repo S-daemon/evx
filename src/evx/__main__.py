@@ -44,7 +44,11 @@ def _header_from_browser(browser, cdp_host=None):
 
 
 def cmd_login(args):
-    """Export the session to ~/.config/evx/cookies.txt and verify the login."""
+    """Export the session to ~/.config/evx/cookies.txt and verify the login.
+
+    --browser auto tries the browsers first, then the exported cookies
+    files (newest first). --browser cookies tries only the files.
+    """
     if args.firefox:
         args.browser = "firefox"
     if args.cookie_file:
@@ -58,27 +62,77 @@ def cmd_login(args):
             return 2
         save_cookies(cookies, DEFAULT_COOKIE_FILE)
         cookies = load_cookies(DEFAULT_COOKIE_FILE)
-    else:
         try:
-            cookies, source = _header_from_browser(args.browser, args.cdp_host)
-        except CookieError as e:
+            sess = login(cookies, vm_id=args.vm_id)
+        except VMUnavailable as e:
+            _err(str(e))
+            return 3
+        except AuthError as e:
+            _err(str(e))
+            return 2
+        _out({"ok": True, "vm_id": sess.vm_id})
+        return 0
+    if args.browser == "cookies":
+        return _login_from_files(args)
+    candidates = []
+    try:
+        cookies, source = _header_from_browser(args.browser, args.cdp_host)
+        candidates.append((cookies, source))
+    except CookieError as e:
+        if args.browser != "auto":
             _err(f"could not read the browser session: {e}")
             return 2
+        _err(f"no browser session ({e}); trying exported cookies files")
+    if args.browser == "auto":
+        candidates.extend(_file_candidates())
+    last_err = None
+    for cookies, source in candidates:
         if "hatch_sess=" not in cookies:
-            _err("the browser has no muse.ai session (hatch_sess)")
-            return 2
+            continue
+        try:
+            sess = login(cookies, vm_id=args.vm_id)
+        except AuthError as e:
+            last_err = e
+            continue
+        except VMUnavailable as e:
+            _err(str(e))
+            return 3
         save_cookies(cookies, DEFAULT_COOKIE_FILE)
         _err(f"session saved from {source}")
+        _out({"ok": True, "vm_id": sess.vm_id})
+        return 0
+    _err("no working session found"
+         + (f": {last_err}" if last_err else ""))
+    return 2
+
+
+def _login_from_files(args):
+    """Log in from the exported cookies files, newest first."""
+    from .login import login_from_cookie_files
     try:
-        sess = login(cookies, vm_id=args.vm_id)
-    except VMUnavailable as e:
-        _err(str(e))
-        return 3
+        sess, header, source = login_from_cookie_files(vm_id=args.vm_id)
     except AuthError as e:
         _err(str(e))
         return 2
+    except VMUnavailable as e:
+        _err(str(e))
+        return 3
+    save_cookies(header, DEFAULT_COOKIE_FILE)
+    _err(f"session saved from {source}")
     _out({"ok": True, "vm_id": sess.vm_id})
     return 0
+
+
+def _file_candidates():
+    """[(header, origin)] from the exported cookies files, newest first."""
+    from .cookies import find_cookie_files, load_cookies
+    out = []
+    for path, _expiry in find_cookie_files():
+        try:
+            out.append((load_cookies(path), f"file {path}"))
+        except (CookieError, OSError):
+            continue
+    return out
 
 
 def cmd_export_cookies(args):
@@ -88,9 +142,14 @@ def cmd_export_cookies(args):
     without the extension: evx reads the session from the browser and
     writes it in that format, so `evx login --cookie-file` (or any
     other tool that reads cookies.txt) can use it.
+
+    --browser all writes one file per browser to ~/.config/evx/
+    (cookies-<browser>.txt) and reports which ones worked.
     """
     import os
     from .cookies import write_netscape_cookies
+    if args.browser == "all":
+        return _export_all(args)
     try:
         jar, source = _jar_from_browser(args.browser, args.cdp_host)
     except CookieError as e:
@@ -107,6 +166,40 @@ def cmd_export_cookies(args):
         return 2
     _out({"ok": True, "file": out, "source": source, "cookies": len(jar)})
     return 0
+
+
+def _export_all(args):
+    """One cookies.txt per browser, in ~/.config/evx/.
+
+    Keeps going after a failure: a browser without a session (or one
+    that cannot be read on this OS, like Chromium on Windows) is
+    reported with the exact file to export by hand instead.
+    """
+    import os
+    from .cookies import write_netscape_cookies, EVX_CONFIG_DIR
+    out_dir = os.path.abspath(os.path.expanduser(
+        args.output_dir or EVX_CONFIG_DIR))
+    exported, failed = {}, {}
+    for browser in ("firefox", "chrome", "brave", "edge", "chromium", "arc"):
+        path = os.path.join(out_dir, f"cookies-{browser}.txt")
+        try:
+            jar, _source = _jar_from_browser(browser, args.cdp_host)
+        except CookieError as e:
+            failed[browser] = f"{e} (export by hand to {path})"
+            continue
+        if not any(c["name"] == "hatch_sess" and c.get("value") for c in jar):
+            failed[browser] = (f"no muse.ai session (hatch_sess) "
+                               f"(export by hand to {path})")
+            continue
+        try:
+            write_netscape_cookies(jar, path)
+        except OSError as e:
+            failed[browser] = f"could not write {path}: {e}"
+            continue
+        exported[browser] = path
+    _out({"ok": bool(exported), "output_dir": out_dir,
+          "exported": exported, "failed": failed})
+    return 0 if exported else 2
 
 
 def cmd_status(args):
@@ -246,6 +339,10 @@ def main(argv=None):
         epilog="Examples:\n"
                "  evx login --firefox     export the browser session and verify it\n"
                "  evx export-cookies      write the session as a cookies.txt file\n"
+               "  evx export-cookies --browser all\n"
+               "                          one cookies.txt per browser, in ~/.config/evx/\n"
+               "  evx login --browser cookies\n"
+               "                          log in from the exported files, newest first\n"
                "  evx status              check whether the saved session is still alive\n"
                "  evx refresh             renew the saved session once\n"
                "  evx daemon              renew in the background, every 30 minutes",
@@ -255,8 +352,9 @@ def main(argv=None):
     pl = sub.add_parser("login", help="export the session and verify the login")
     pl.add_argument("--browser", default="auto",
                     choices=["auto", "firefox", "chrome", "brave", "edge",
-                             "chromium", "arc", "cdp"],
-                    help="which browser to read the session from (default: auto)")
+                             "chromium", "arc", "cdp", "cookies"],
+                    help="which browser to read the session from (default: auto; "
+                         "cookies = the exported cookies files, newest first)")
     pl.add_argument("--firefox", action="store_true",
                     help="shorthand for --browser firefox")
     pl.add_argument("--cookie-file", metavar="PATH",
@@ -271,19 +369,24 @@ def main(argv=None):
     pe = sub.add_parser("export-cookies",
                         help="write the browser's muse.ai cookies as a cookies.txt")
     pe.add_argument("--browser", default="auto",
-                    choices=["auto", "firefox", "chrome", "brave", "edge",
+                    choices=["auto", "all", "firefox", "chrome", "brave", "edge",
                              "chromium", "arc", "cdp"],
-                    help="which browser to read the session from (default: auto)")
+                    help="which browser to read the session from (default: auto; "
+                         "all = one file per browser in ~/.config/evx/)")
     pe.add_argument("--output", "-o", metavar="PATH", default="cookies.txt",
-                    help="where to write the file (default: ./cookies.txt)")
+                    help="where to write the file (default: ./cookies.txt; "
+                         "ignored with --browser all)")
+    pe.add_argument("--output-dir", metavar="DIR",
+                    help="directory for --browser all (default: ~/.config/evx/)")
     pe.add_argument("--cdp-host", metavar="HOST",
                     help="CDP host (default: 127.0.0.1, then the Windows host under WSL)")
     pe.set_defaults(func=cmd_export_cookies)
     pr = sub.add_parser("refresh", help="renew the saved session (once)")
     pr.add_argument("--browser", default="auto",
                     choices=["auto", "firefox", "chrome", "brave", "edge",
-                             "chromium", "arc", "cdp"],
-                    help="which browser to re-read (default: auto)")
+                             "chromium", "arc", "cdp", "cookies"],
+                    help="which browser to re-read (default: auto; "
+                         "cookies = the exported cookies files, newest first)")
     pr.add_argument("--cookie-file", metavar="PATH",
                     help="revalidate this file instead of a browser")
     pr.add_argument("--cdp-host", metavar="HOST",

@@ -141,6 +141,33 @@ def login_from_file(path=DEFAULT_COOKIE_FILE, vm_id=None):
     return login(load_cookies(path), vm_id=vm_id)
 
 
+def login_from_cookie_files(vm_id=None):
+    """Log in from the exported cookies files, newest first.
+
+    Returns (session, header, origin). Raises AuthError when no file
+    holds a working session; VMUnavailable propagates (the VM being
+    down is not a cookie problem).
+    """
+    from .cookies import find_cookie_files, load_cookies, CookieError
+    files = find_cookie_files()
+    if not files:
+        raise AuthError("no exported cookies files found "
+                        "(run `evx export-cookies --browser all` first)")
+    errors = []
+    for path, _expiry in files:
+        try:
+            header = load_cookies(path)
+        except (CookieError, OSError) as e:
+            errors.append(f"{path}: {e}")
+            continue
+        try:
+            return login(header, vm_id=vm_id), header, f"file {path}"
+        except AuthError as e:
+            errors.append(f"{path}: {e}")
+    raise AuthError("no working session in the exported cookies files "
+                    "(" + "; ".join(errors) + ")")
+
+
 def login_from_firefox(vm_id=None):
     """Log in reading this machine's Firefox directly."""
     from .cookies import read_firefox_cookies, jar_to_header
@@ -199,6 +226,29 @@ def _read_source(source, browser=None, cookie_file=DEFAULT_COOKIE_FILE,
     return jar_to_header(jar), hatch_sess_expiry(jar), origin
 
 
+def _read_candidates(source, browser=None, cookie_file=DEFAULT_COOKIE_FILE,
+                     cdp_host=None):
+    """[(header, expiry, origin)] to try, newest first.
+
+    source "auto": the browser with the newest login, then the
+    exported cookies files. source "cookies": only the files.
+    """
+    from .cookies import find_cookie_files, load_cookies, CookieError
+    candidates = []
+    if source == "auto":
+        try:
+            candidates.append(_read_source("auto", browser, cookie_file, cdp_host))
+        except (CookieError, OSError):
+            pass  # no browser session; the files below are the fallback
+    for path, expiry in find_cookie_files():
+        try:
+            header = load_cookies(path)
+        except (CookieError, OSError):
+            continue
+        candidates.append((header, expiry, f"file {path}"))
+    return candidates
+
+
 def refresh_session(source="auto", browser=None, cookie_file=DEFAULT_COOKIE_FILE,
                     meta_file=DEFAULT_META_FILE, vm_id=None, cdp_host=None):
     """Renew the saved session. Returns a report (no secrets).
@@ -207,15 +257,33 @@ def refresh_session(source="auto", browser=None, cookie_file=DEFAULT_COOKIE_FILE
     captures a rotated cookie if the server sends one, and saves only if
     the new session is valid and unexpired. Never overwrites a working
     session with an empty or expired one.
+
+    source "auto" tries the browser first, then the exported cookies
+    files (newest first); source "cookies" tries only the files.
     """
-    from .cookies import (load_cookies, jar_to_header,
-                          set_cookie_expiry,
+    if source in ("auto", "cookies"):
+        candidates = _read_candidates(source, browser, cookie_file, cdp_host)
+    else:
+        candidates = [_read_source(source, browser, cookie_file, cdp_host)]
+    errors = []
+    for header, expiry, origin in candidates:
+        if "hatch_sess=" not in header:
+            errors.append(f"{origin}: no hatch_sess")
+            continue
+        try:
+            return _refresh_one(header, expiry, origin, cookie_file,
+                                meta_file, vm_id)
+        except AuthError as e:
+            errors.append(f"{origin}: {e}")
+    raise AuthError("no working session"
+                    + (": " + "; ".join(errors) if errors else ""))
+
+
+def _refresh_one(header, expiry, origin, cookie_file, meta_file, vm_id):
+    """Validate one source against auth/check and save it if it works."""
+    from .cookies import (load_cookies, set_cookie_expiry,
                           save_cookies, save_session_meta)
     import time as _time
-
-    header, expiry, origin = _read_source(source, browser, cookie_file, cdp_host)
-    if "hatch_sess=" not in header:
-        raise AuthError(f"the source ({origin}) has no hatch_sess")
 
     access_token, set_cookies = auth_check_with_headers(header)
     # If the server rotated the session, the new one is in Set-Cookie.

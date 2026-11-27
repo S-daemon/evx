@@ -97,6 +97,15 @@ That is the next module (`gateway.py`), not this one.
   writes it as a Netscape `cookies.txt` (muse.ai rows only) to
   `--output` (default `./cookies.txt`). Then `evx login --cookie-file`
   can use it. On Windows the Edge read still goes through CDP.
+- **`evx export-cookies --browser all`:** one file per browser
+  (`cookies-<browser>.txt`) in `~/.config/evx/`, skipping the ones
+  that fail and saying which file to export by hand instead. Then
+  `evx login --browser cookies` tries those files, newest session
+  first, until one works; `evx login --browser auto` and `evx refresh`
+  fall back to the files the same way when no browser answers.
+  On Windows the files live in `%USERPROFILE%\.config\evx\`
+  (`C:\Users\<you>\.config\evx\`, reachable from WSL as
+  `/mnt/c/Users/<you>/.config/evx/`).
 - **POSTs to muse.ai need browser headers** (`Sec-Fetch-*`, `Origin`,
   `Referer`) or they return 403. That is why requests use `curl_cffi`
   with `impersonate="chrome"`: a real Chrome TLS fingerprint. With

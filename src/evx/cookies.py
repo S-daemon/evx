@@ -20,6 +20,11 @@ from email.utils import parsedate_to_datetime
 FIREFOX_SQL = ("SELECT host, name, path, isSecure, expiry, value FROM moz_cookies "
                "WHERE host IN ('muse.ai', '.muse.ai') AND originAttributes = ''")
 
+# Where `evx export-cookies --browser all` writes one file per browser,
+# and where `evx login --browser cookies` looks for them.
+EVX_CONFIG_DIR = os.path.expanduser("~/.config/evx")
+LEGACY_COOKIE_FILE = os.path.expanduser("~/cookies.txt")
+
 
 class CookieError(RuntimeError):
     pass
@@ -170,6 +175,54 @@ def load_cookies(path):
                 return line
         return " ".join(raw.split())
     raise CookieError(f"could not parse cookies file {path}")
+
+
+def cookie_file_expiry(path):
+    """Expiry (epoch) of hatch_sess in a cookies file, or None.
+
+    Only Netscape files carry per-cookie dates; header and JSON
+    formats have none, so they sort last.
+    """
+    try:
+        with open(path) as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.removeprefix("#HttpOnly_")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) >= 7 and cols[5] == "hatch_sess":
+            try:
+                return int(cols[4])
+            except ValueError:
+                return None
+    return None
+
+
+def find_cookie_files():
+    """Exported cookies files, newest hatch_sess first.
+
+    `~/.config/evx/cookies-<browser>.txt` (written by
+    `evx export-cookies --browser all`) plus the legacy
+    `~/cookies.txt`. Files that do not parse or have no hatch_sess
+    are skipped; unknown expiry sorts last.
+    """
+    paths = sorted(glob.glob(os.path.join(EVX_CONFIG_DIR, "cookies-*.txt")))
+    if os.path.exists(LEGACY_COOKIE_FILE):
+        paths.append(LEGACY_COOKIE_FILE)
+    found = []
+    for path in paths:
+        try:
+            header = load_cookies(path)
+        except (CookieError, OSError):
+            continue
+        if "hatch_sess=" not in header:
+            continue
+        found.append((path, cookie_file_expiry(path)))
+    found.sort(key=lambda item: item[1] or 0, reverse=True)
+    return found
 
 
 def save_cookies(header, path):
