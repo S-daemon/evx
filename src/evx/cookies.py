@@ -28,9 +28,16 @@ class CookieError(RuntimeError):
 def firefox_roots():
     """Directories that hold Firefox profile folders on this system."""
     home = os.path.expanduser("~")
-    return [os.path.join(home, rel) for rel in (
+    roots = [os.path.join(home, rel) for rel in (
         ".mozilla/firefox", "snap/firefox/common/.mozilla/firefox",
         ".var/app/org.mozilla.firefox/.mozilla/firefox")]
+    # WSL: the Windows Firefox lives under /mnt/c.
+    for user_dir in glob.glob("/mnt/c/Users/*"):
+        roaming = os.path.join(user_dir, "AppData", "Roaming",
+                               "Mozilla", "Firefox", "Profiles")
+        if os.path.isdir(roaming):
+            roots.append(roaming)
+    return roots
 
 
 def _firefox_expires(expiry):

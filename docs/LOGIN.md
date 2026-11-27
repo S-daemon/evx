@@ -44,9 +44,20 @@ That is the next module (`gateway.py`), not this one.
   `originAttributes = ''` (the default container) are read. `expiry`
   is milliseconds in current Firefox, seconds in older releases; `0`
   is a session cookie.
-- **Chromium on Linux:** it uses app-bound encryption that only the
-  browser itself can undo, so it cannot be read directly as on macOS.
-  Options: Firefox, or hand-export the cookies to `cookies.txt`
+- **Chromium on Linux/macOS:** values are AES-128-CBC with a key
+  derived by PBKDF2-HMAC-SHA1 from the OS keychain (Linux: Secret
+  Service, 1 iteration; macOS: Keychain, 1003 iterations), salt
+  `saltysalt`, IV = 16 spaces. On Linux, when no keyring is
+  configured, Chromium falls back to the password `peanuts` and evx
+  tries that too. Chromium 130+ prefixes the value with SHA-256 of
+  the host; evx strips it. Decryption uses `cryptography` when
+  installed, else the `openssl` CLI.
+- **Chromium on Windows:** cookies use app-bound encryption that only
+  the browser itself can undo, so evx asks the running browser over
+  CDP (`--remote-debugging-port=9222`): `Network.getAllCookies`.
+- **Safari:** not supported (its cookie store is a different binary
+  format). Use any Chromium browser, Firefox, or `cookies.txt`.
+- **Manual export:** hand-export the cookies to `cookies.txt`
   (`a=b; c=d` format, or `{"cookies": {...}}` JSON, or a Netscape jar).
   That is what `evx login --cookie-file` does.
 - **POSTs to muse.ai need browser headers** (`Sec-Fetch-*`, `Origin`,
@@ -75,7 +86,7 @@ user opens muse.ai, the server extends the session there.
 **Can the script renew it on its own?** It cannot mint a new cookie:
 only the server issues one. What `evx` does in the background:
 
-1. `evx refresh` — re-reads the machine's Firefox (where the server
+1. `evx refresh` — re-reads the machine's browsers (where the server
    already refreshed the session through normal use), validates
    against `auth/check`, captures a `Set-Cookie` with a fresh
    `hatch_sess` if the server rotated the session in that response,
@@ -90,8 +101,51 @@ only the server issues one. What `evx` does in the background:
 4. `evx status` — shows `days_left` from the expiry stored in
    `~/.config/evx/session.json` (metadata only, never values).
 
+## Keepalive — open the page so the server extends the session
+
+`refresh` only re-reads what the browser already has. If the user
+never opens muse.ai, the session still expires. `evx keepalive`
+fixes that: it opens `https://muse.ai` once, lets it load, closes it,
+then runs `refresh`.
+
+- **CDP first:** if a Chromium browser runs with
+  `--remote-debugging-port=9222`, evx opens a tab, waits 20 s, closes
+  it. The user sees a tab flash briefly.
+- **Headless fallback:** if no browser is running, evx launches
+  headless Chrome with the real profile to load the page once.
+  Nothing is shown at all. (Only when the browser is NOT running: a
+  second instance cannot share a locked profile.)
+- **Toast first:** a notification is shown before anything opens
+  (`notify-send` on Linux) so the user is never surprised by a tab
+  opening on its own. Nothing is ever done silently in a visible
+  window. `--no-notify` skips it.
+- **Schedule:** `evx install-keepalive` writes the systemd timer
+  (`evx-keepalive.timer`, every 3 days); enable with
+  `systemctl --user enable --now evx-keepalive.timer`. Without
+  systemd (WSL, Alpine), `evx install-cron` prints the crontab line
+  for every 3 days at 09:00 — add it with `crontab -e`.
+
+## Browsers
+
+`evx login` and `evx refresh` take `--browser` (default: `auto`,
+whichever browser has the newest unexpired login):
+
+| Browser | Linux | macOS | Windows |
+|---|---|---|---|
+| Firefox | direct read | direct read | direct read (incl. WSL `/mnt/c`) |
+| Chrome | direct read | direct read | CDP (`--remote-debugging-port=9222`) |
+| Brave, Edge, Chromium, Arc | direct read | direct read | CDP |
+| Safari | — | not supported | — |
+
+`--browser cdp` reads from the running browser over CDP on any OS.
+`--cookie-file` bypasses browsers entirely.
+
 ## Files
 
 - `src/evx/cookies.py` — Firefox reading and `cookies.txt` parsing.
+- `src/evx/browsers.py` — Chromium reading (Linux/macOS) and CDP.
+- `src/evx/keepalive.py` — open the page once (CDP / headless), toast.
 - `src/evx/login.py` — the 3 HTTPS calls and the `login()` flow.
 - `tests/test_login.py` — tests with mocked HTTP, never touching muse.ai.
+- `tests/test_browsers.py` — Chromium decrypt (real AES round-trip) + CDP.
+- `tests/test_keepalive.py` — keepalive with the browser mocked.

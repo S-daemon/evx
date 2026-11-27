@@ -53,7 +53,7 @@ class RefreshTests(unittest.TestCase):
         self._mock_http()
         with mock.patch.object(ck, "read_firefox_cookies",
                                return_value=(_jar(), "firefox (test)")):
-            rep = lg.refresh_session(cookie_file=self.cookie_file,
+            rep = lg.refresh_session(source="firefox", cookie_file=self.cookie_file,
                                      meta_file=self.meta_file)
         self.assertTrue(rep["ok"])
         self.assertTrue(rep["updated"])
@@ -67,7 +67,7 @@ class RefreshTests(unittest.TestCase):
         # Second time: nothing to update.
         with mock.patch.object(ck, "read_firefox_cookies",
                                return_value=(_jar(), "firefox (test)")):
-            rep2 = lg.refresh_session(cookie_file=self.cookie_file,
+            rep2 = lg.refresh_session(source="firefox", cookie_file=self.cookie_file,
                                       meta_file=self.meta_file)
         self.assertFalse(rep2["updated"])
 
@@ -76,7 +76,7 @@ class RefreshTests(unittest.TestCase):
         self._mock_http(set_cookie=rotated)
         with mock.patch.object(ck, "read_firefox_cookies",
                                return_value=(_jar(), "firefox (test)")):
-            rep = lg.refresh_session(cookie_file=self.cookie_file,
+            rep = lg.refresh_session(source="firefox", cookie_file=self.cookie_file,
                                      meta_file=self.meta_file)
         with open(self.cookie_file) as fh:
             saved = fh.read()
@@ -90,7 +90,7 @@ class RefreshTests(unittest.TestCase):
         with mock.patch.object(ck, "read_firefox_cookies",
                                return_value=([], "firefox (vacio)")):
             with self.assertRaises(lg.AuthError):
-                lg.refresh_session(cookie_file=self.cookie_file,
+                lg.refresh_session(source="firefox", cookie_file=self.cookie_file,
                                    meta_file=self.meta_file)
         with open(self.cookie_file) as fh:
             self.assertIn("hatch_sess=BUENA", fh.read())

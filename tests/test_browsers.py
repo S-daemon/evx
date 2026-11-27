@@ -1,0 +1,156 @@
+"""Tests for multi-browser cookie reading (Chromium + CDP).
+
+The Chromium decrypt test builds a real encrypted cookie with the
+Linux scheme (password "peanuts", PBKDF2-HMAC-SHA1, 1 iteration,
+AES-128-CBC, IV = 16 spaces) and checks evx decrypts it back.
+No real browser or real account is touched.
+"""
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from evx import browsers  # noqa: E402
+from evx.cookies import CookieError  # noqa: E402
+
+LINUX_KEY = hashlib.pbkdf2_hmac("sha1", b"peanuts", b"saltysalt", 1, 16)
+
+
+def encrypt_v10(value, host_prefix=False):
+    """Encrypt like Chromium on Linux does (v10 prefix, AES-128-CBC)."""
+    plain = value.encode()
+    if host_prefix:
+        plain = hashlib.sha256(b"muse.ai").digest() + plain
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives import padding
+        padder = padding.PKCS7(128).padder()
+        padded = padder.update(plain) + padder.finalize()
+        cipher = Cipher(algorithms.AES(LINUX_KEY), modes.CBC(b" " * 16))
+        blob = cipher.encryptor().update(padded) + cipher.encryptor().finalize()
+    except ImportError:
+        r = subprocess.run(["openssl", "enc", "-aes-128-cbc",
+                            "-K", LINUX_KEY.hex(), "-iv", (b" " * 16).hex()],
+                           input=plain, capture_output=True, check=True)
+        blob = r.stdout
+    return b"v10" + blob
+
+
+def make_chrome_profile(home, name="chrome", value="SESS1", host_prefix=False,
+                        expires_s=4102444800):
+    """Fake ~/.config/google-chrome/Default/Network/Cookies with one login."""
+    dbdir = os.path.join(home, ".config", "Google", "Chrome", "Default", "Network")
+    os.makedirs(dbdir, exist_ok=True)
+    path = os.path.join(dbdir, "Cookies")
+    db = sqlite3.connect(path)
+    db.execute("""CREATE TABLE cookies (
+        host_key TEXT, name TEXT, path TEXT, is_secure INTEGER,
+        expires_utc INTEGER, value TEXT, encrypted_value BLOB)""")
+    chrome_us = int((expires_s + 11644473600) * 1e6)
+    db.execute("INSERT INTO cookies VALUES (?,?,?,?,?,?,?)",
+               ("muse.ai", "hatch_sess", "/", 1, chrome_us, "",
+                encrypt_v10(value, host_prefix)))
+    db.commit()
+    db.close()
+    return path
+
+
+class ChromiumReadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.addCleanup(self.tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"HOME": self.home})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # Linux key path: no secret-tool in the sandbox, so the "peanuts"
+        # fallback is used.
+        mock.patch("evx.browsers._linux_key", return_value=LINUX_KEY).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_decrypts_plain_and_host_prefixed(self):
+        make_chrome_profile(self.home, value="SESS1")
+        jar, source = browsers.read_chromium_cookies("chrome")
+        self.assertEqual([c["value"] for c in jar if c["name"] == "hatch_sess"],
+                         ["SESS1"])
+        self.assertIn("chrome", source)
+
+    def test_decrypts_chromium130_host_prefix(self):
+        make_chrome_profile(self.home, value="SESS2", host_prefix=True)
+        jar, _ = browsers.read_chromium_cookies("chrome")
+        self.assertEqual([c["value"] for c in jar if c["name"] == "hatch_sess"],
+                         ["SESS2"])
+
+    def test_ignores_expired_session(self):
+        make_chrome_profile(self.home, value="OLD", expires_s=1000)
+        with self.assertRaises(CookieError):
+            browsers.read_chromium_cookies("chrome")
+
+    def test_no_profile_found(self):
+        with self.assertRaises(CookieError):
+            browsers.read_chromium_cookies("chrome")
+
+
+class CdpTests(unittest.TestCase):
+    def test_reads_cookies_from_running_browser(self):
+        fake_targets = [{"type": "page",
+                         "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1"}]
+        fake_ws = mock.Mock()
+        fake_ws.recv.side_effect = [
+            (json.dumps({"id": 1, "result": {}}), None),
+            (json.dumps({"id": 2, "result": {"cookies": [
+                {"name": "hatch_sess", "value": "SESS-CDP", "domain": ".muse.ai",
+                 "path": "/", "secure": True, "expires": 4102444800},
+                {"name": "other", "value": "x", "domain": "example.com",
+                 "path": "/", "secure": False, "expires": 4102444800}]}}), None),
+        ]
+        with mock.patch("curl_cffi.requests.get") as fake_get, \
+             mock.patch("curl_cffi.requests.WebSocket", return_value=fake_ws):
+            fake_get.return_value.json.return_value = fake_targets
+            jar, source = browsers.cdp_get_cookies(port=9222)
+        self.assertEqual([c["value"] for c in jar if c["name"] == "hatch_sess"],
+                         ["SESS-CDP"])
+        self.assertIn("cdp", source)
+
+    def test_no_browser_on_port(self):
+        with mock.patch("curl_cffi.requests.get", side_effect=Exception("refused")):
+            with self.assertRaises(CookieError):
+                browsers.cdp_get_cookies(port=9222)
+
+
+class ReadAnyTests(unittest.TestCase):
+    def test_picks_newest_login(self):
+        old = [{"name": "hatch_sess", "value": "OLD", "domain": "muse.ai",
+                "path": "/", "secure": True, "expires": 10 ** 8}]
+        new = [{"name": "hatch_sess", "value": "NEW", "domain": "muse.ai",
+                "path": "/", "secure": True, "expires": 4102444800}]
+        with mock.patch("evx.cookies.read_firefox_cookies",
+                        return_value=(old, "firefox")), \
+             mock.patch("evx.browsers.read_chromium_cookies",
+                        return_value=(new, "chrome")), \
+             mock.patch("evx.browsers.cdp_get_cookies",
+                        side_effect=CookieError("no cdp")):
+            jar, source = browsers.read_any_browser()
+        self.assertEqual(source, "chrome")
+        self.assertEqual(jar[0]["value"], "NEW")
+
+    def test_nothing_anywhere(self):
+        with mock.patch("evx.cookies.read_firefox_cookies",
+                        side_effect=CookieError("no firefox")), \
+             mock.patch("evx.browsers.read_chromium_cookies",
+                        side_effect=CookieError("no chromium")), \
+             mock.patch("evx.browsers.cdp_get_cookies",
+                        side_effect=CookieError("no cdp")):
+            with self.assertRaises(CookieError):
+                browsers.read_any_browser()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,23 +22,26 @@ def _err(msg):
     print(f"evx: {msg}", file=sys.stderr)
 
 
+def _header_from_browser(browser):
+    """Cookie header from the requested browser (auto = newest login wins)."""
+    from .cookies import read_firefox_cookies, jar_to_header
+    from .browsers import read_chromium_cookies, cdp_get_cookies, read_any_browser
+    if browser == "firefox":
+        jar, source = read_firefox_cookies()
+    elif browser == "cdp":
+        jar, source = cdp_get_cookies()
+    elif browser in ("chrome", "brave", "edge", "chromium", "arc"):
+        jar, source = read_chromium_cookies(browser)
+    else:
+        jar, source = read_any_browser()
+    return jar_to_header(jar), source
+
+
 def cmd_login(args):
     """Export the session to ~/.config/evx/cookies.txt and verify the login."""
     if args.firefox:
-        try:
-            jar, source = read_firefox_cookies()
-        except CookieError as e:
-            _err(f"could not read Firefox: {e}")
-            return 2
-        header = jar_to_header(jar)
-        # Never overwrite a working file with one that has no session.
-        if "hatch_sess=" not in header:
-            _err("Firefox has no muse.ai session (hatch_sess)")
-            return 2
-        save_cookies(header, DEFAULT_COOKIE_FILE)
-        _err(f"session saved from {source}")
-        cookies = header
-    elif args.cookie_file:
+        args.browser = "firefox"
+    if args.cookie_file:
         try:
             cookies = load_cookies(args.cookie_file)
         except (CookieError, OSError) as e:
@@ -51,10 +54,15 @@ def cmd_login(args):
         cookies = load_cookies(DEFAULT_COOKIE_FILE)
     else:
         try:
-            cookies = load_cookies(DEFAULT_COOKIE_FILE)
-        except (CookieError, OSError):
-            _err("no saved session; use --firefox or --cookie-file <cookies.txt>")
+            cookies, source = _header_from_browser(args.browser)
+        except CookieError as e:
+            _err(f"could not read the browser session: {e}")
             return 2
+        if "hatch_sess=" not in cookies:
+            _err("the browser has no muse.ai session (hatch_sess)")
+            return 2
+        save_cookies(cookies, DEFAULT_COOKIE_FILE)
+        _err(f"session saved from {source}")
     try:
         sess = login(cookies, vm_id=args.vm_id)
     except VMUnavailable as e:
@@ -91,7 +99,7 @@ def cmd_status(args):
 
 
 def cmd_refresh(args):
-    source = "file" if args.cookie_file else "firefox"
+    source = "file" if args.cookie_file else args.browser
     try:
         rep = refresh_session(source=source,
                               cookie_file=args.cookie_file or DEFAULT_COOKIE_FILE)
@@ -104,6 +112,58 @@ def cmd_refresh(args):
     if rep.get("warning"):
         _err(rep["warning_text"])
     _out(rep)
+    return 0
+
+
+def cmd_keepalive(args):
+    from .keepalive import keepalive, KeepaliveError
+    try:
+        rep = keepalive(wait_s=args.wait, cdp_port=args.cdp_port,
+                        do_notify=not args.no_notify)
+    except KeepaliveError as e:
+        _err(str(e))
+        return 2
+    except (AuthError, CookieError) as e:
+        _err(str(e))
+        return 2
+    _out(rep)
+    return 0
+
+
+def cmd_install_keepalive(args):
+    """Write the systemd timer that opens muse.ai every 3 days."""
+    import os
+    from .keepalive import systemd_units
+    exe = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    python = os.path.join(exe, ".venv", "bin", "python")
+    if not os.path.isfile(python):
+        python = os.sys.executable
+    service, timer = systemd_units(python)
+    unit_dir = os.path.expanduser("~/.config/systemd/user")
+    os.makedirs(unit_dir, exist_ok=True)
+    with open(os.path.join(unit_dir, "evx-keepalive.service"), "w") as fh:
+        fh.write(service)
+    with open(os.path.join(unit_dir, "evx-keepalive.timer"), "w") as fh:
+        fh.write(timer)
+    _out({"ok": True,
+          "service": os.path.join(unit_dir, "evx-keepalive.service"),
+          "timer": os.path.join(unit_dir, "evx-keepalive.timer"),
+          "activate_with": "systemctl --user daemon-reload && "
+                           "systemctl --user enable --now evx-keepalive.timer"})
+    return 0
+
+
+def cmd_install_cron(args):
+    """Print the crontab line for keepalive every 3 days (WSL / no systemd)."""
+    import os
+    exe = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    python = os.path.join(exe, ".venv", "bin", "python")
+    if not os.path.isfile(python):
+        python = os.sys.executable
+    from .keepalive import cron_line
+    line = cron_line(python)
+    print("# Add this line with `crontab -e` to keep the session alive:")
+    print(line)
     return 0
 
 
@@ -121,7 +181,7 @@ def cmd_daemon(args):
 def cmd_install_systemd(args):
     """Write the systemd timer for unattended renewal, without enabling it."""
     import os
-    exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    exe = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     python = os.path.join(exe, ".venv", "bin", "python")
     if not os.path.isfile(python):
         python = os.sys.executable
@@ -158,19 +218,36 @@ def main(argv=None):
     p.add_argument("--version", action="version", version=f"evx {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
     pl = sub.add_parser("login", help="export the session and verify the login")
+    pl.add_argument("--browser", default="auto",
+                    choices=["auto", "firefox", "chrome", "brave", "edge",
+                             "chromium", "arc", "cdp"],
+                    help="which browser to read the session from (default: auto)")
     pl.add_argument("--firefox", action="store_true",
-                    help="read the session straight from Firefox")
+                    help="shorthand for --browser firefox")
     pl.add_argument("--cookie-file", metavar="PATH",
-                    help="import cookies from this file instead of Firefox")
+                    help="import cookies from this file instead of a browser")
     pl.add_argument("--vm-id", metavar="ID",
                     help="use this VM instead of discovering it")
     pl.set_defaults(func=cmd_login)
     ps = sub.add_parser("status", help="say whether the saved cookies are still alive")
     ps.set_defaults(func=cmd_status)
     pr = sub.add_parser("refresh", help="renew the saved session (once)")
+    pr.add_argument("--browser", default="auto",
+                    choices=["auto", "firefox", "chrome", "brave", "edge",
+                             "chromium", "arc", "cdp"],
+                    help="which browser to re-read (default: auto)")
     pr.add_argument("--cookie-file", metavar="PATH",
-                    help="revalidate this file instead of Firefox")
+                    help="revalidate this file instead of a browser")
     pr.set_defaults(func=cmd_refresh)
+    pk = sub.add_parser("keepalive",
+                        help="open muse.ai once to keep the session alive, then renew")
+    pk.add_argument("--wait", type=int, default=20, metavar="SECONDS",
+                    help="seconds to keep the page open (default: 20)")
+    pk.add_argument("--cdp-port", type=int, default=9222, metavar="PORT",
+                    help="remote debugging port (default: 9222)")
+    pk.add_argument("--no-notify", action="store_true",
+                    help="skip the toast notification")
+    pk.set_defaults(func=cmd_keepalive)
     pd = sub.add_parser("daemon", help="renew in the background, in a loop")
     pd.add_argument("--interval", type=int, default=30, metavar="MINUTES",
                     help="minutes between renewals (default: 30)")
@@ -178,6 +255,12 @@ def main(argv=None):
     pi = sub.add_parser("install-systemd",
                         help="write the systemd timer (without enabling it)")
     pi.set_defaults(func=cmd_install_systemd)
+    pkk = sub.add_parser("install-keepalive",
+                         help="write the 3-day keepalive timer (without enabling it)")
+    pkk.set_defaults(func=cmd_install_keepalive)
+    pc = sub.add_parser("install-cron",
+                        help="print the crontab line for keepalive (WSL / no systemd)")
+    pc.set_defaults(func=cmd_install_cron)
     args = p.parse_args(argv)
     return args.func(args)
 

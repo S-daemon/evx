@@ -174,7 +174,31 @@ DEFAULT_META_FILE = os.path.expanduser("~/.config/evx/session.json")
 WARN_SECONDS = 24 * 3600
 
 
-def refresh_session(source="firefox", cookie_file=DEFAULT_COOKIE_FILE,
+def _read_source(source, browser=None, cookie_file=DEFAULT_COOKIE_FILE):
+    """(header, expiry, origin) from the requested source.
+
+    source: "auto" (whichever browser has the newest login), "firefox",
+    "chromium", "cdp" (running browser over remote debugging), "file".
+    """
+    from .cookies import (load_cookies, read_firefox_cookies, jar_to_header,
+                          hatch_sess_expiry)
+    if source == "file":
+        return load_cookies(cookie_file), None, f"file {cookie_file}"
+    if source == "firefox":
+        jar, origin = read_firefox_cookies()
+    elif source == "chromium":
+        from .browsers import read_chromium_cookies
+        jar, origin = read_chromium_cookies(browser or "auto")
+    elif source == "cdp":
+        from .browsers import cdp_get_cookies
+        jar, origin = cdp_get_cookies()
+    else:  # "auto"
+        from .browsers import read_any_browser
+        jar, origin = read_any_browser()
+    return jar_to_header(jar), hatch_sess_expiry(jar), origin
+
+
+def refresh_session(source="auto", browser=None, cookie_file=DEFAULT_COOKIE_FILE,
                     meta_file=DEFAULT_META_FILE, vm_id=None):
     """Renew the saved session. Returns a report (no secrets).
 
@@ -183,19 +207,12 @@ def refresh_session(source="firefox", cookie_file=DEFAULT_COOKIE_FILE,
     the new session is valid and unexpired. Never overwrites a working
     session with an empty or expired one.
     """
-    from .cookies import (load_cookies, read_firefox_cookies, jar_to_header,
-                          hatch_sess_expiry, set_cookie_expiry,
+    from .cookies import (load_cookies, jar_to_header,
+                          set_cookie_expiry,
                           save_cookies, save_session_meta)
     import time as _time
 
-    if source == "firefox":
-        jar, origin = read_firefox_cookies()
-        header = jar_to_header(jar)
-        expiry = hatch_sess_expiry(jar)
-    else:
-        origin = f"file {cookie_file}"
-        header = load_cookies(cookie_file)
-        jar, expiry = None, None
+    header, expiry, origin = _read_source(source, browser, cookie_file)
     if "hatch_sess=" not in header:
         raise AuthError(f"the source ({origin}) has no hatch_sess")
 
