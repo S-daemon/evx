@@ -263,9 +263,8 @@ def _cdp_get_cookies_from(host, port):
     # The browser reports its own loopback address; when we reached it
     # through another host (WSL -> Windows), use that host instead.
     parts = urlparse(ws_url)
-    if parts.hostname != host:
-        ws_url = urlunparse(parts._replace(
-            netloc=f"{host}:{parts.port or port}"))
+    if parts.hostname != host or (parts.port or port) != port:
+        ws_url = urlunparse(parts._replace(netloc=f"{host}:{port}"))
     ws = WebSocket()
     try:
         ws.connect(ws_url, timeout=10)
@@ -292,24 +291,81 @@ def _cdp_get_cookies_from(host, port):
     return jar, f"cdp ({host}:{port})"
 
 
+def _user_data_dirs():
+    """User Data dirs of every Chromium profile found (deduped)."""
+    dirs = []
+    for _name, _profile, db_path in chromium_profiles():
+        # DB path is <User Data>/<Profile>/Network/Cookies.
+        d = db_path
+        for _ in range(3):
+            d = os.path.dirname(d)
+        if d not in dirs:
+            dirs.append(d)
+    return dirs
+
+
+def devtools_active_ports():
+    """(port, user-data-dir) pairs from DevToolsActivePort files.
+
+    Chromium writes this file in the User Data dir when remote debugging
+    is active; its first line is the port. This is how tools discover
+    the port when it is not the usual 9222 (e.g. enabled from
+    edge://inspect instead of the command line).
+    """
+    found = []
+    for d in _user_data_dirs():
+        try:
+            with open(os.path.join(d, "DevToolsActivePort")) as fh:
+                port = int(fh.readline().strip())
+        except (OSError, ValueError):
+            continue
+        if (port, d) not in found:
+            found.append((port, d))
+    return found
+
+
+def _answers(host, port):
+    """True when something answers the CDP /json/version endpoint."""
+    from curl_cffi import requests as rq
+    try:
+        r = rq.get(f"http://{host}:{port}/json/version", timeout=3)
+        r.json()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def find_cdp_endpoint(port=9222, host=None):
+    """(host, port) of a live CDP endpoint, or raise CookieError.
+
+    Tries the requested port first (loopback, then the Windows host
+    under WSL), then any port recorded in a DevToolsActivePort file.
+    """
+    hosts = [host] if host else _cdp_hosts()
+    candidates = [(h, port) for h in hosts]
+    for p, _d in devtools_active_ports():
+        if p != port:
+            candidates.extend((h, p) for h in hosts)
+    for h, p in candidates:
+        if _answers(h, p):
+            return h, p
+    raise CookieError(
+        f"no browser reachable on CDP port {port} (tried {', '.join(hosts)}); "
+        "start it with --remote-debugging-port=9222, or enable remote "
+        "debugging in edge://inspect")
+
+
 def cdp_get_cookies(port=9222, host=None):
     """(jar, source) by asking a running Chromium browser over CDP.
 
     The browser must run with --remote-debugging-port=9222. The browser
     decrypts its own cookies, so app-bound encryption is not a problem.
     When `host` is not given, loopback is tried first, then the Windows
-    host IP (WSL).
+    host IP (WSL). When the requested port does not answer, any port
+    recorded in a DevToolsActivePort file is tried.
     """
-    hosts = [host] if host else _cdp_hosts()
-    last = None
-    for h in hosts:
-        try:
-            return _cdp_get_cookies_from(h, port)
-        except CookieError as e:
-            last = e
-    raise CookieError(
-        f"no browser reachable on CDP port {port} (tried {', '.join(hosts)}); "
-        f"start it with --remote-debugging-port=9222 ({last})")
+    host, port = find_cdp_endpoint(port, host)
+    return _cdp_get_cookies_from(host, port)
 
 
 def read_any_browser(cdp_host=None):

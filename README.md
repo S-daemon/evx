@@ -60,8 +60,12 @@ evx login --cookie-file ~/cookies.txt
 
 On Windows, start the browser with `--remote-debugging-port=9222` so
 evx can ask the browser itself for its cookies (`evx login --browser cdp`).
-Under WSL, evx tries `127.0.0.1` first and then the Windows host IP
-from `/etc/resolv.conf`; `--cdp-host <ip>` forces one host.
+Microsoft's doc requires a non-default `--user-data-dir` with the flag;
+alternatively enable remote debugging in `edge://inspect` (Remote
+debugging → "Allow remote debugging for this browser instance") and evx
+finds the port from the `DevToolsActivePort` file. Under WSL, evx tries
+`127.0.0.1` first and then the Windows host IP from `/etc/resolv.conf`;
+`--cdp-host <ip>` forces one host.
 
 The session is stored in `~/.config/evx/cookies.txt` with mode `0600`.
 Cookies and tokens are never printed.
@@ -105,7 +109,7 @@ evx install-cron                 # print the crontab line (WSL / no systemd)
 - [x] Multi-browser reading (Firefox, Chrome, Brave, Edge, Chromium, Arc; CDP on Windows)
 - [x] Background renewal (`refresh`, `daemon`, systemd timer)
 - [x] Keepalive (`keepalive`, 3-day timer / cron, toast notification)
-- [x] 31 unit tests with mocked HTTP and mocked browser (`python -m unittest discover -s tests`)
+- [x] 32 unit tests with mocked HTTP and mocked browser (`python -m unittest discover -s tests`)
 - [ ] Noise tunnel + protobuf (`gateway.py`) — next module
 - [ ] `send` / chat
 

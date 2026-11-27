@@ -77,35 +77,28 @@ def _cdp_put(port, path, host="127.0.0.1"):
     return r.json()
 
 
-def _first_cdp_host(port=9222):
-    """First CDP host that answers, or None (loopback, then Windows host)."""
-    from .browsers import _cdp_hosts
-    for host in _cdp_hosts():
-        try:
-            _cdp_get(port, "/json/version", host)
-            return host
-        except Exception:  # noqa: BLE001
-            continue
-    return None
+def _first_cdp_host(port=9222, host=None):
+    """First (host, port) answering CDP, or None."""
+    from .browsers import find_cdp_endpoint
+    from .cookies import CookieError
+    try:
+        return find_cdp_endpoint(port, host)
+    except CookieError:
+        return None
 
 
 def cdp_available(port=9222, host=None):
     """True when a Chromium browser answers on the CDP port."""
-    if host is not None:
-        try:
-            _cdp_get(port, "/json/version", host)
-            return True
-        except Exception:  # noqa: BLE001
-            return False
-    return _first_cdp_host(port) is not None
+    return _first_cdp_host(port, host) is not None
 
 
 def open_via_cdp(port=9222, url=MUSE_URL, wait_s=20, host=None):
     """Open the page in a tab of the running browser, wait, close it."""
     import urllib.parse
-    host = host or _first_cdp_host(port)
-    if host is None:
+    endpoint = _first_cdp_host(port, host)
+    if endpoint is None:
         raise KeepaliveError("no browser answers on the CDP port")
+    host, port = endpoint
     target = _cdp_put(port, "/json/new?" + urllib.parse.urlencode({"url": url}), host)
     target_id = target.get("id")
     if not target_id:
@@ -117,7 +110,7 @@ def open_via_cdp(port=9222, url=MUSE_URL, wait_s=20, host=None):
             _cdp_get(port, f"/json/close/{target_id}", host)
         except Exception:  # noqa: BLE001
             pass
-    return {"method": "cdp", "tab": target_id, "host": host}
+    return {"method": "cdp", "tab": target_id, "host": host, "port": port}
 
 
 def open_headless(url=MUSE_URL, wait_s=20):

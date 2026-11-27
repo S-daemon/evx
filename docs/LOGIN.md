@@ -59,7 +59,17 @@ That is the next module (`gateway.py`), not this one.
   first, then the Windows host IP from `/etc/resolv.conf`
   (localhost forwarding is not always on). `--cdp-host` forces one
   host. The WebSocket URL the browser reports is rewritten to the
-  host that answered.
+  host and port that answered. When the requested port does not
+  answer, evx also reads the `DevToolsActivePort` file in every
+  Chromium user-data dir (first line = the port) and tries that port
+  — that is how a session enabled from `edge://inspect` (Remote
+  debugging → "Allow remote debugging for this browser instance",
+  which works with the default profile and no command-line flag) is
+  found. Microsoft's own doc for the flag approach requires a
+  non-default `--user-data-dir` (`msedge.exe
+  --remote-debugging-port=9222 --user-data-dir="C:\temp\edge-debug"`),
+  which is why the bare flag on the default profile may open no port
+  at all.
 - **Safari:** not supported (its cookie store is a different binary
   format). Use any Chromium browser, Firefox, or `cookies.txt`.
 - **Manual export:** hand-export the cookies to `cookies.txt`
