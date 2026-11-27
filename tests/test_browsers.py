@@ -214,6 +214,10 @@ class CdpTests(unittest.TestCase):
         # The browser WebSocket URL came from the DevToolsActivePort file.
         ws_url = fake_ws.connect.call_args.args[0]
         self.assertEqual(ws_url, "ws://127.0.0.1:9222/devtools/browser/abc")
+        # CDP messages go as TEXT frames, never BINARY (Edge closes on binary).
+        from curl_cffi.requests import CurlWsFlag
+        for call in fake_ws.send.call_args_list:
+            self.assertEqual(call.kwargs.get("flags"), CurlWsFlag.TEXT)
 
     def test_error_includes_browser_websocket_reason(self):
         """When the WS fallback also fails, the error says why."""

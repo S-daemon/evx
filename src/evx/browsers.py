@@ -262,7 +262,7 @@ def _cdp_get_cookies_from(host, port):
     """(jar, source) from one CDP host. Raises CookieError on failure."""
     from urllib.parse import urlparse, urlunparse
     from curl_cffi import requests as rq
-    from curl_cffi.requests import WebSocket
+    from curl_cffi.requests import WebSocket, CurlWsFlag
     try:
         targets = rq.get(f"http://{host}:{port}/json/list", timeout=5).json()
     except Exception as e:  # noqa: BLE001
@@ -279,9 +279,13 @@ def _cdp_get_cookies_from(host, port):
     ws = WebSocket()
     try:
         ws.connect(ws_url, timeout=10)
-        ws.send(json.dumps({"id": 1, "method": "Network.enable"}).encode())
+        # CDP is JSON over TEXT frames. curl_cffi defaults to BINARY,
+        # which Edge's DevTools server rejects by closing the connection.
+        ws.send(json.dumps({"id": 1, "method": "Network.enable"}),
+                flags=CurlWsFlag.TEXT)
         ws.recv(timeout=10)
-        ws.send(json.dumps({"id": 2, "method": "Network.getAllCookies"}).encode())
+        ws.send(json.dumps({"id": 2, "method": "Network.getAllCookies"}),
+                flags=CurlWsFlag.TEXT)
         raw, _ = ws.recv(timeout=10)
         data = json.loads(raw)
     finally:
@@ -304,12 +308,15 @@ def _cdp_get_cookies_from(host, port):
 
 def _ws_call(ws, call_id, method, params=None, session_id=None):
     """One CDP call over an open WebSocket; returns the result dict."""
+    from curl_cffi.requests import CurlWsFlag
     msg = {"id": call_id, "method": method}
     if params is not None:
         msg["params"] = params
     if session_id is not None:
         msg["sessionId"] = session_id
-    ws.send(json.dumps(msg).encode())
+    # CDP is JSON over TEXT frames. curl_cffi defaults to BINARY, which
+    # Edge's DevTools server rejects by closing the connection.
+    ws.send(json.dumps(msg), flags=CurlWsFlag.TEXT)
     while True:
         try:
             raw, _ = ws.recv(timeout=10)

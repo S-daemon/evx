@@ -70,7 +70,9 @@ That is the next module (`gateway.py`), not this one.
   `/devtools/browser/<guid>`), lists the targets with
   `Target.getTargets`, attaches to the muse.ai page and reads its
   cookies there — the same endpoint Puppeteer and the DevTools MCP
-  server use. When the WebSocket path also fails, the error says why
+  server use. CDP messages are sent as TEXT frames: curl_cffi
+  defaults to BINARY, which Edge's DevTools server rejects by closing
+  the connection (the first call then fails with "Server EOF"). When the WebSocket path also fails, the error says why
   for every host tried. When the requested port does not
   answer, evx also reads the `DevToolsActivePort` file in every
   Chromium user-data dir (first line = the port) and tries that port
@@ -89,6 +91,12 @@ That is the next module (`gateway.py`), not this one.
 - **Manual export:** hand-export the cookies to `cookies.txt`
   (`a=b; c=d` format, or `{"cookies": {...}}` JSON, or a Netscape jar).
   That is what `evx login --cookie-file` does.
+- **`evx export-cookies`:** the same file without the extension.
+  Reads the session from the browser (`--browser auto` by default,
+  or one of firefox, chrome, brave, edge, chromium, arc, cdp) and
+  writes it as a Netscape `cookies.txt` (muse.ai rows only) to
+  `--output` (default `./cookies.txt`). Then `evx login --cookie-file`
+  can use it. On Windows the Edge read still goes through CDP.
 - **POSTs to muse.ai need browser headers** (`Sec-Fetch-*`, `Origin`,
   `Referer`) or they return 403. That is why requests use `curl_cffi`
   with `impersonate="chrome"`: a real Chrome TLS fingerprint. With

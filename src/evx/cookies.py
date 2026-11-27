@@ -182,6 +182,38 @@ def save_cookies(header, path):
         os.close(fd)
 
 
+def write_netscape_cookies(jar, path):
+    """Write the jar as a Netscape cookies.txt (mode 0600).
+
+    The format the browser extension exports, and the one
+    `load_cookies` already parses back. Only muse.ai rows are ever in
+    the jar. Rows whose value contains a tab or newline are skipped:
+    they cannot be represented in this format.
+    """
+    lines = ["# Netscape HTTP Cookie File",
+             "# Exported by evx (muse.ai only)"]
+    for c in jar:
+        value = c.get("value") or ""
+        if "\t" in value or "\r" in value or "\n" in value:
+            continue
+        domain = c.get("domain", "")
+        lines.append("\t".join([
+            domain,
+            "TRUE" if domain.startswith(".") else "FALSE",
+            c.get("path") or "/",
+            "TRUE" if c.get("secure") else "FALSE",
+            str(int(c.get("expires") or 0)),
+            c.get("name", ""),
+            value]))
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, ("\n".join(lines) + "\n").encode())
+    finally:
+        os.close(fd)
+    return path
+
+
 def save_session_meta(meta, path):
     """Save session metadata (vm_id, expiry) with mode 0600.
 
