@@ -62,7 +62,9 @@ That is the next module (`gateway.py`), not this one.
   host and port that answered. When no endpoint answers, the error
   names every host tried and why it failed, so a refused connection
   is not confused with a server that accepts TCP but returns
-  nothing. When the requested port does not
+  nothing. The probe tries /json/version first and then /json/list:
+  some Edge builds answer 404 with an empty body on /json/version
+  while still serving the targets list. When the requested port does not
   answer, evx also reads the `DevToolsActivePort` file in every
   Chromium user-data dir (first line = the port) and tries that port
   — that is how a session enabled from `edge://inspect` (Remote

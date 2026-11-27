@@ -335,16 +335,30 @@ def devtools_active_ports():
     return found
 
 
-def _probe(host, port):
-    """(True, '') when the CDP endpoint answers; else (False, reason)."""
+def _get_json(url):
+    """(parsed JSON, '') from a GET, or (None, reason)."""
     from curl_cffi import requests as rq
     try:
-        r = rq.get(f"http://{host}:{port}/json/version", timeout=3)
-        r.json()
-        return True, ""
+        r = rq.get(url, timeout=3)
+        return r.json(), ""
     except Exception as e:  # noqa: BLE001
-        reason = (str(e) or type(e).__name__)[:160]
-        return False, reason
+        return None, (str(e) or type(e).__name__)[:160]
+
+
+def _probe(host, port):
+    """(True, '') when the CDP endpoint answers; else (False, reason).
+
+    Tries /json/version first, then /json/list: some Edge builds serve
+    the targets list but answer 404 with an empty body on /json/version.
+    """
+    base = f"http://{host}:{port}"
+    data, reason = _get_json(base + "/json/version")
+    if data is not None:
+        return True, ""
+    data, reason2 = _get_json(base + "/json/list")
+    if isinstance(data, list):
+        return True, ""
+    return False, reason2 or reason
 
 
 def find_cdp_endpoint(port=9222, host=None):

@@ -160,6 +160,33 @@ class CdpTests(unittest.TestCase):
                 browsers.cdp_get_cookies(port=9222)
         self.assertIn("127.0.0.1:9222 (refused)", str(cm.exception))
 
+    def test_falls_back_to_json_list_when_version_404s(self):
+        """Some Edge builds 404 /json/version but serve /json/list."""
+        fake_targets = [{"type": "page",
+                         "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1"}]
+        fake_ws = mock.Mock()
+        fake_ws.recv.side_effect = [
+            (json.dumps({"id": 1, "result": {}}), None),
+            (json.dumps({"id": 2, "result": {"cookies": [
+                {"name": "hatch_sess", "value": "SESS-LIST", "domain": ".muse.ai",
+                 "path": "/", "secure": True, "expires": 4102444800}]}}), None),
+        ]
+
+        def fake_get(url, **kwargs):
+            if "/json/version" in url:
+                m = mock.Mock()
+                m.json.side_effect = ValueError("Expecting value: line 1 column 1 (char 0)")
+                return m
+            m = mock.Mock()
+            m.json.return_value = fake_targets
+            return m
+
+        with mock.patch("curl_cffi.requests.get", side_effect=fake_get), \
+             mock.patch("curl_cffi.requests.WebSocket", return_value=fake_ws):
+            jar, source = browsers.cdp_get_cookies(port=9222)
+        self.assertEqual([c["value"] for c in jar if c["name"] == "hatch_sess"],
+                         ["SESS-LIST"])
+
     def test_discovers_port_from_devtools_active_port(self):
         """9222 silent, but a DevToolsActivePort file says 9333."""
         fake_targets = [{"type": "page",
