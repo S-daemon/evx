@@ -174,7 +174,8 @@ DEFAULT_META_FILE = os.path.expanduser("~/.config/evx/session.json")
 WARN_SECONDS = 24 * 3600
 
 
-def _read_source(source, browser=None, cookie_file=DEFAULT_COOKIE_FILE):
+def _read_source(source, browser=None, cookie_file=DEFAULT_COOKIE_FILE,
+                 cdp_host=None):
     """(header, expiry, origin) from the requested source.
 
     source: "auto" (whichever browser has the newest login), "firefox",
@@ -191,15 +192,15 @@ def _read_source(source, browser=None, cookie_file=DEFAULT_COOKIE_FILE):
         jar, origin = read_chromium_cookies(browser or "auto")
     elif source == "cdp":
         from .browsers import cdp_get_cookies
-        jar, origin = cdp_get_cookies()
+        jar, origin = cdp_get_cookies(host=cdp_host)
     else:  # "auto"
         from .browsers import read_any_browser
-        jar, origin = read_any_browser()
+        jar, origin = read_any_browser(cdp_host=cdp_host)
     return jar_to_header(jar), hatch_sess_expiry(jar), origin
 
 
 def refresh_session(source="auto", browser=None, cookie_file=DEFAULT_COOKIE_FILE,
-                    meta_file=DEFAULT_META_FILE, vm_id=None):
+                    meta_file=DEFAULT_META_FILE, vm_id=None, cdp_host=None):
     """Renew the saved session. Returns a report (no secrets).
 
     Reads the source (Firefox or the file), validates against auth/check,
@@ -212,7 +213,7 @@ def refresh_session(source="auto", browser=None, cookie_file=DEFAULT_COOKIE_FILE
                           save_cookies, save_session_meta)
     import time as _time
 
-    header, expiry, origin = _read_source(source, browser, cookie_file)
+    header, expiry, origin = _read_source(source, browser, cookie_file, cdp_host)
     if "hatch_sess=" not in header:
         raise AuthError(f"the source ({origin}) has no hatch_sess")
 

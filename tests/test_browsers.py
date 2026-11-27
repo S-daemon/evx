@@ -124,6 +124,40 @@ class CdpTests(unittest.TestCase):
             with self.assertRaises(CookieError):
                 browsers.cdp_get_cookies(port=9222)
 
+    def test_falls_back_to_windows_host_under_wsl(self):
+        """WSL: loopback refused, the Windows host IP answers."""
+        fake_targets = [{"type": "page",
+                         "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1"}]
+        fake_ws = mock.Mock()
+        fake_ws.recv.side_effect = [
+            (json.dumps({"id": 1, "result": {}}), None),
+            (json.dumps({"id": 2, "result": {"cookies": [
+                {"name": "hatch_sess", "value": "SESS-WSL", "domain": ".muse.ai",
+                 "path": "/", "secure": True, "expires": 4102444800}]}}), None),
+        ]
+        resolv = mock.mock_open(read_data="nameserver 172.20.0.1\n")
+        calls = []
+
+        def fake_get(url, **kwargs):
+            calls.append(url)
+            if "127.0.0.1" in url:
+                raise Exception("refused")
+            m = mock.Mock()
+            m.json.return_value = fake_targets
+            return m
+
+        with mock.patch("builtins.open", resolv), \
+             mock.patch("curl_cffi.requests.get", side_effect=fake_get), \
+             mock.patch("curl_cffi.requests.WebSocket", return_value=fake_ws):
+            jar, source = browsers.cdp_get_cookies(port=9222)
+        self.assertEqual([c["value"] for c in jar if c["name"] == "hatch_sess"],
+                         ["SESS-WSL"])
+        self.assertIn("172.20.0.1", source)
+        # The WebSocket URL was rewritten to the host that answered.
+        ws_url = fake_ws.connect.call_args.args[0]
+        self.assertIn("172.20.0.1", ws_url)
+        self.assertTrue(any("127.0.0.1" in u for u in calls))
+
 
 class ReadAnyTests(unittest.TestCase):
     def test_picks_newest_login(self):

@@ -227,25 +227,48 @@ def read_chromium_cookies(browser="auto"):
 
 # -- Chrome DevTools Protocol (Windows, where the DB is app-bound) ---------
 
-def cdp_get_cookies(port=9222):
-    """(jar, source) by asking a running Chromium browser over CDP.
+def _cdp_hosts():
+    """Hosts to try for the CDP port: loopback, then the Windows host.
 
-    The browser must run with --remote-debugging-port=9222. The browser
-    decrypts its own cookies, so app-bound encryption is not a problem.
+    Under WSL the browser runs on the Windows host, not inside Linux.
+    Localhost forwarding usually makes 127.0.0.1 work, but when it does
+    not, the Windows host IP is the nameserver in /etc/resolv.conf.
     """
+    hosts = ["127.0.0.1"]
+    try:
+        with open("/etc/resolv.conf") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "nameserver" \
+                        and parts[1] not in hosts:
+                    hosts.append(parts[1])
+    except OSError:
+        pass
+    return hosts
+
+
+def _cdp_get_cookies_from(host, port):
+    """(jar, source) from one CDP host. Raises CookieError on failure."""
+    from urllib.parse import urlparse, urlunparse
     from curl_cffi import requests as rq
     from curl_cffi.requests import WebSocket
     try:
-        targets = rq.get(f"http://127.0.0.1:{port}/json/list", timeout=5).json()
+        targets = rq.get(f"http://{host}:{port}/json/list", timeout=5).json()
     except Exception as e:  # noqa: BLE001
-        raise CookieError(f"no browser reachable on CDP port {port} ({e}); "
-                          "start it with --remote-debugging-port=9222")
+        raise CookieError(f"no browser reachable on CDP {host}:{port} ({e})")
     page = next((t for t in targets if t.get("type") == "page"), None)
     if not page:
         raise CookieError("CDP has no page target to talk to")
+    ws_url = page["webSocketDebuggerUrl"]
+    # The browser reports its own loopback address; when we reached it
+    # through another host (WSL -> Windows), use that host instead.
+    parts = urlparse(ws_url)
+    if parts.hostname != host:
+        ws_url = urlunparse(parts._replace(
+            netloc=f"{host}:{parts.port or port}"))
     ws = WebSocket()
     try:
-        ws.connect(page["webSocketDebuggerUrl"], timeout=10)
+        ws.connect(ws_url, timeout=10)
         ws.send(json.dumps({"id": 1, "method": "Network.enable"}).encode())
         ws.recv(timeout=10)
         ws.send(json.dumps({"id": 2, "method": "Network.getAllCookies"}).encode())
@@ -266,10 +289,30 @@ def cdp_get_cookies(port=9222):
     jar = [c for c in jar if not c["expires"] or c["expires"] > now]
     if not any(c["name"] == "hatch_sess" and c["value"] for c in jar):
         raise CookieError("no muse.ai login (hatch_sess) in the running browser")
-    return jar, f"cdp (port {port})"
+    return jar, f"cdp ({host}:{port})"
 
 
-def read_any_browser():
+def cdp_get_cookies(port=9222, host=None):
+    """(jar, source) by asking a running Chromium browser over CDP.
+
+    The browser must run with --remote-debugging-port=9222. The browser
+    decrypts its own cookies, so app-bound encryption is not a problem.
+    When `host` is not given, loopback is tried first, then the Windows
+    host IP (WSL).
+    """
+    hosts = [host] if host else _cdp_hosts()
+    last = None
+    for h in hosts:
+        try:
+            return _cdp_get_cookies_from(h, port)
+        except CookieError as e:
+            last = e
+    raise CookieError(
+        f"no browser reachable on CDP port {port} (tried {', '.join(hosts)}); "
+        f"start it with --remote-debugging-port=9222 ({last})")
+
+
+def read_any_browser(cdp_host=None):
     """(jar, source) from whichever common browser has the newest login.
 
     Tries Firefox, then every Chromium profile, then CDP. Only the jar
@@ -296,7 +339,7 @@ def read_any_browser():
     except CookieError as e:
         errors.append(str(e))
     try:
-        jar, source = cdp_get_cookies()
+        jar, source = cdp_get_cookies(cdp_host=cdp_host)
         consider(jar, source)
     except CookieError as e:
         errors.append(str(e))

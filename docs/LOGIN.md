@@ -54,7 +54,12 @@ That is the next module (`gateway.py`), not this one.
   installed, else the `openssl` CLI.
 - **Chromium on Windows:** cookies use app-bound encryption that only
   the browser itself can undo, so evx asks the running browser over
-  CDP (`--remote-debugging-port=9222`): `Network.getAllCookies`.
+  CDP (`--remote-debugging-port=9222`): `Network.getAllCookies`. Under
+  WSL the browser runs on the Windows host: evx tries `127.0.0.1`
+  first, then the Windows host IP from `/etc/resolv.conf`
+  (localhost forwarding is not always on). `--cdp-host` forces one
+  host. The WebSocket URL the browser reports is rewritten to the
+  host that answered.
 - **Safari:** not supported (its cookie store is a different binary
   format). Use any Chromium browser, Firefox, or `cookies.txt`.
 - **Manual export:** hand-export the cookies to `cookies.txt`

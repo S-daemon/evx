@@ -22,18 +22,18 @@ def _err(msg):
     print(f"evx: {msg}", file=sys.stderr)
 
 
-def _header_from_browser(browser):
+def _header_from_browser(browser, cdp_host=None):
     """Cookie header from the requested browser (auto = newest login wins)."""
     from .cookies import read_firefox_cookies, jar_to_header
     from .browsers import read_chromium_cookies, cdp_get_cookies, read_any_browser
     if browser == "firefox":
         jar, source = read_firefox_cookies()
     elif browser == "cdp":
-        jar, source = cdp_get_cookies()
+        jar, source = cdp_get_cookies(host=cdp_host)
     elif browser in ("chrome", "brave", "edge", "chromium", "arc"):
         jar, source = read_chromium_cookies(browser)
     else:
-        jar, source = read_any_browser()
+        jar, source = read_any_browser(cdp_host=cdp_host)
     return jar_to_header(jar), source
 
 
@@ -54,7 +54,7 @@ def cmd_login(args):
         cookies = load_cookies(DEFAULT_COOKIE_FILE)
     else:
         try:
-            cookies, source = _header_from_browser(args.browser)
+            cookies, source = _header_from_browser(args.browser, args.cdp_host)
         except CookieError as e:
             _err(f"could not read the browser session: {e}")
             return 2
@@ -101,7 +101,7 @@ def cmd_status(args):
 def cmd_refresh(args):
     source = "file" if args.cookie_file else args.browser
     try:
-        rep = refresh_session(source=source,
+        rep = refresh_session(source=source, cdp_host=args.cdp_host,
                               cookie_file=args.cookie_file or DEFAULT_COOKIE_FILE)
     except (AuthError, CookieError, OSError) as e:
         _err(str(e))
@@ -119,7 +119,7 @@ def cmd_keepalive(args):
     from .keepalive import keepalive, KeepaliveError
     try:
         rep = keepalive(wait_s=args.wait, cdp_port=args.cdp_port,
-                        do_notify=not args.no_notify)
+                        do_notify=not args.no_notify, cdp_host=args.cdp_host)
     except KeepaliveError as e:
         _err(str(e))
         return 2
@@ -226,6 +226,8 @@ def main(argv=None):
                     help="shorthand for --browser firefox")
     pl.add_argument("--cookie-file", metavar="PATH",
                     help="import cookies from this file instead of a browser")
+    pl.add_argument("--cdp-host", metavar="HOST",
+                    help="CDP host (default: 127.0.0.1, then the Windows host under WSL)")
     pl.add_argument("--vm-id", metavar="ID",
                     help="use this VM instead of discovering it")
     pl.set_defaults(func=cmd_login)
@@ -238,6 +240,8 @@ def main(argv=None):
                     help="which browser to re-read (default: auto)")
     pr.add_argument("--cookie-file", metavar="PATH",
                     help="revalidate this file instead of a browser")
+    pr.add_argument("--cdp-host", metavar="HOST",
+                    help="CDP host (default: 127.0.0.1, then the Windows host under WSL)")
     pr.set_defaults(func=cmd_refresh)
     pk = sub.add_parser("keepalive",
                         help="open muse.ai once to keep the session alive, then renew")
@@ -245,6 +249,8 @@ def main(argv=None):
                     help="seconds to keep the page open (default: 20)")
     pk.add_argument("--cdp-port", type=int, default=9222, metavar="PORT",
                     help="remote debugging port (default: 9222)")
+    pk.add_argument("--cdp-host", metavar="HOST",
+                    help="CDP host (default: 127.0.0.1, then the Windows host under WSL)")
     pk.add_argument("--no-notify", action="store_true",
                     help="skip the toast notification")
     pk.set_defaults(func=cmd_keepalive)

@@ -61,35 +61,52 @@ def chrome_binaries():
     return found
 
 
-def _cdp_get(port, path):
+def _cdp_get(port, path, host="127.0.0.1"):
     from curl_cffi import requests as rq
-    r = rq.get(f"http://127.0.0.1:{port}{path}", timeout=5)
+    r = rq.get(f"http://{host}:{port}{path}", timeout=5)
     if r.status_code != 200:
         raise KeepaliveError(f"CDP {path} -> {r.status_code}")
     return r.json()
 
 
-def _cdp_put(port, path):
+def _cdp_put(port, path, host="127.0.0.1"):
     from curl_cffi import requests as rq
-    r = rq.put(f"http://127.0.0.1:{port}{path}", timeout=10)
+    r = rq.put(f"http://{host}:{port}{path}", timeout=10)
     if r.status_code != 200:
         raise KeepaliveError(f"CDP {path} -> {r.status_code}")
     return r.json()
 
 
-def cdp_available(port=9222):
+def _first_cdp_host(port=9222):
+    """First CDP host that answers, or None (loopback, then Windows host)."""
+    from .browsers import _cdp_hosts
+    for host in _cdp_hosts():
+        try:
+            _cdp_get(port, "/json/version", host)
+            return host
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def cdp_available(port=9222, host=None):
     """True when a Chromium browser answers on the CDP port."""
-    try:
-        _cdp_get(port, "/json/version")
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+    if host is not None:
+        try:
+            _cdp_get(port, "/json/version", host)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+    return _first_cdp_host(port) is not None
 
 
-def open_via_cdp(port=9222, url=MUSE_URL, wait_s=20):
+def open_via_cdp(port=9222, url=MUSE_URL, wait_s=20, host=None):
     """Open the page in a tab of the running browser, wait, close it."""
     import urllib.parse
-    target = _cdp_put(port, "/json/new?" + urllib.parse.urlencode({"url": url}))
+    host = host or _first_cdp_host(port)
+    if host is None:
+        raise KeepaliveError("no browser answers on the CDP port")
+    target = _cdp_put(port, "/json/new?" + urllib.parse.urlencode({"url": url}), host)
     target_id = target.get("id")
     if not target_id:
         raise KeepaliveError("CDP did not return a tab id")
@@ -97,10 +114,10 @@ def open_via_cdp(port=9222, url=MUSE_URL, wait_s=20):
         time.sleep(wait_s)
     finally:
         try:
-            _cdp_get(port, f"/json/close/{target_id}")
+            _cdp_get(port, f"/json/close/{target_id}", host)
         except Exception:  # noqa: BLE001
             pass
-    return {"method": "cdp", "tab": target_id}
+    return {"method": "cdp", "tab": target_id, "host": host}
 
 
 def open_headless(url=MUSE_URL, wait_s=20):
@@ -139,7 +156,8 @@ def open_headless(url=MUSE_URL, wait_s=20):
     return {"method": "headless", "binary": binary}
 
 
-def keepalive(wait_s=20, cdp_port=9222, do_notify=True, refresh_fn=None):
+def keepalive(wait_s=20, cdp_port=9222, do_notify=True, refresh_fn=None,
+              cdp_host=None):
     """Open muse.ai once, then re-import the refreshed cookies.
 
     Returns {"opened": {...}, "refresh": {...}}. `refresh_fn` is injected
@@ -152,9 +170,9 @@ def keepalive(wait_s=20, cdp_port=9222, do_notify=True, refresh_fn=None):
         notify("evx", "Refreshing your muse.ai session — opening the page briefly.")
     opened = None
     errors = []
-    if cdp_available(cdp_port):
+    if cdp_available(cdp_port, cdp_host):
         try:
-            opened = open_via_cdp(cdp_port, wait_s=wait_s)
+            opened = open_via_cdp(cdp_port, wait_s=wait_s, host=cdp_host)
         except KeepaliveError as e:
             errors.append(f"cdp: {e}")
     if opened is None:
