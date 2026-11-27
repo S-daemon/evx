@@ -65,7 +65,9 @@ That is the next module (`gateway.py`), not this one.
   — that is how a session enabled from `edge://inspect` (Remote
   debugging → "Allow remote debugging for this browser instance",
   which works with the default profile and no command-line flag) is
-  found. Microsoft's own doc for the flag approach requires a
+  found. On Windows the profiles live one level deeper, under
+  "User Data" (`%LOCALAPPDATA%\Microsoft\Edge\User Data\Default`),
+  and evx searches both layouts. Microsoft's own doc for the flag approach requires a
   non-default `--user-data-dir` (`msedge.exe
   --remote-debugging-port=9222 --user-data-dir="C:\temp\edge-debug"`),
   which is why the bare flag on the default profile may open no port

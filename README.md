@@ -109,7 +109,7 @@ evx install-cron                 # print the crontab line (WSL / no systemd)
 - [x] Multi-browser reading (Firefox, Chrome, Brave, Edge, Chromium, Arc; CDP on Windows)
 - [x] Background renewal (`refresh`, `daemon`, systemd timer)
 - [x] Keepalive (`keepalive`, 3-day timer / cron, toast notification)
-- [x] 32 unit tests with mocked HTTP and mocked browser (`python -m unittest discover -s tests`)
+- [x] 33 unit tests with mocked HTTP and mocked browser (`python -m unittest discover -s tests`)
 - [ ] Noise tunnel + protobuf (`gateway.py`) — next module
 - [ ] `send` / chat
 

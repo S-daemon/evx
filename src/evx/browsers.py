@@ -62,7 +62,13 @@ def _config_bases():
 
 
 def chromium_profiles(names=None):
-    """(browser, profile, cookies-db path) for every Chromium profile found."""
+    """(browser, profile, cookies-db path) for every Chromium profile found.
+
+    On Linux/macOS the profiles sit directly under the browser's data
+    dir (e.g. ~/.config/google-chrome/Default). On Windows they sit one
+    level deeper, under "User Data" (e.g. %LOCALAPPDATA%\\Microsoft\\Edge\\
+    User Data\\Default). Both layouts are searched.
+    """
     found = []
     for name in names or CHROMIUM_BROWSERS:
         data_dir = CHROMIUM_BROWSERS[name][0]
@@ -70,18 +76,23 @@ def chromium_profiles(names=None):
             root = os.path.join(base, data_dir)
             if not os.path.isdir(root):
                 continue
-            try:
-                profiles = sorted(os.listdir(root))
-            except OSError:
-                continue
-            for profile in profiles:
-                if profile != "Default" and not profile.startswith("Profile "):
+            containers = [root]
+            user_data = os.path.join(root, "User Data")
+            if os.path.isdir(user_data):
+                containers.append(user_data)
+            for container in containers:
+                try:
+                    profiles = sorted(os.listdir(container))
+                except OSError:
                     continue
-                for rel in ("Network/Cookies", "Cookies"):
-                    path = os.path.join(root, profile, rel)
-                    if os.path.isfile(path):
-                        found.append((name, profile, path))
-                        break
+                for profile in profiles:
+                    if profile != "Default" and not profile.startswith("Profile "):
+                        continue
+                    for rel in ("Network/Cookies", "Cookies"):
+                        path = os.path.join(container, profile, rel)
+                        if os.path.isfile(path):
+                            found.append((name, profile, path))
+                            break
     return found
 
 

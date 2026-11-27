@@ -98,6 +98,30 @@ class ChromiumReadTests(unittest.TestCase):
             browsers.read_chromium_cookies("chrome")
 
 
+class WindowsLayoutTests(unittest.TestCase):
+    def test_finds_profile_and_port_under_user_data(self):
+        """Windows layout: profiles live under 'User Data', as does the
+        DevToolsActivePort file written when remote debugging is on."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            user_data = os.path.join(tmp, "Microsoft", "Edge", "User Data")
+            db_dir = os.path.join(user_data, "Default", "Network")
+            os.makedirs(db_dir)
+            open(os.path.join(db_dir, "Cookies"), "wb").close()
+            with open(os.path.join(user_data, "DevToolsActivePort"), "w") as fh:
+                fh.write("9333\nws://127.0.0.1:9333/devtools/browser/1\n")
+            with mock.patch("evx.browsers._config_bases", return_value=[tmp]):
+                profiles = browsers.chromium_profiles(names=["edge"])
+                ports = browsers.devtools_active_ports()
+                dirs = browsers._user_data_dirs()
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0][0], "edge")
+        self.assertTrue(profiles[0][2].endswith(
+            os.path.join("User Data", "Default", "Network", "Cookies")))
+        self.assertEqual(ports, [(9333, user_data)])
+        self.assertEqual(dirs, [user_data])
+
+
 class CdpTests(unittest.TestCase):
     def test_reads_cookies_from_running_browser(self):
         fake_targets = [{"type": "page",
