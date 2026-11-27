@@ -148,6 +148,18 @@ class CdpTests(unittest.TestCase):
             with self.assertRaises(CookieError):
                 browsers.cdp_get_cookies(port=9222)
 
+    def test_error_names_each_host_and_reason(self):
+        """A refused connection is not confused with an empty reply."""
+        with mock.patch("curl_cffi.requests.get",
+                        side_effect=Exception("refused")), \
+             mock.patch("evx.browsers._cdp_hosts",
+                        return_value=["127.0.0.1"]), \
+             mock.patch("evx.browsers.devtools_active_ports",
+                        return_value=[]):
+            with self.assertRaises(CookieError) as cm:
+                browsers.cdp_get_cookies(port=9222)
+        self.assertIn("127.0.0.1:9222 (refused)", str(cm.exception))
+
     def test_discovers_port_from_devtools_active_port(self):
         """9222 silent, but a DevToolsActivePort file says 9333."""
         fake_targets = [{"type": "page",

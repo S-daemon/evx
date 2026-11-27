@@ -335,15 +335,16 @@ def devtools_active_ports():
     return found
 
 
-def _answers(host, port):
-    """True when something answers the CDP /json/version endpoint."""
+def _probe(host, port):
+    """(True, '') when the CDP endpoint answers; else (False, reason)."""
     from curl_cffi import requests as rq
     try:
         r = rq.get(f"http://{host}:{port}/json/version", timeout=3)
         r.json()
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+        return True, ""
+    except Exception as e:  # noqa: BLE001
+        reason = (str(e) or type(e).__name__)[:160]
+        return False, reason
 
 
 def find_cdp_endpoint(port=9222, host=None):
@@ -351,17 +352,22 @@ def find_cdp_endpoint(port=9222, host=None):
 
     Tries the requested port first (loopback, then the Windows host
     under WSL), then any port recorded in a DevToolsActivePort file.
+    The error names every host tried and why it failed, so a refused
+    connection is not confused with an empty reply.
     """
     hosts = [host] if host else _cdp_hosts()
     candidates = [(h, port) for h in hosts]
     for p, _d in devtools_active_ports():
         if p != port:
             candidates.extend((h, p) for h in hosts)
+    tried = []
     for h, p in candidates:
-        if _answers(h, p):
+        ok, reason = _probe(h, p)
+        if ok:
             return h, p
+        tried.append(f"{h}:{p} ({reason})")
     raise CookieError(
-        f"no browser reachable on CDP port {port} (tried {', '.join(hosts)}); "
+        f"no browser reachable on CDP port {port} (tried {', '.join(tried)}); "
         "start it with --remote-debugging-port=9222, or enable remote "
         "debugging in edge://inspect")
 

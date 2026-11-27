@@ -59,7 +59,10 @@ That is the next module (`gateway.py`), not this one.
   first, then the Windows host IP from `/etc/resolv.conf`
   (localhost forwarding is not always on). `--cdp-host` forces one
   host. The WebSocket URL the browser reports is rewritten to the
-  host and port that answered. When the requested port does not
+  host and port that answered. When no endpoint answers, the error
+  names every host tried and why it failed, so a refused connection
+  is not confused with a server that accepts TCP but returns
+  nothing. When the requested port does not
   answer, evx also reads the `DevToolsActivePort` file in every
   Chromium user-data dir (first line = the port) and tries that port
   — that is how a session enabled from `edge://inspect` (Remote
