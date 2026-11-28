@@ -91,6 +91,24 @@ The reply comes from polling `chat.history`, not from the live stream
 — history is the source of truth. Needs a saved session first
 (`evx login`).
 
+## The app
+
+`evx app` opens a full-screen chat app in the terminal (Textual):
+sidebar with all your chats — main chat and side chats — top tabs,
+message list, input box, keyboard shortcuts. Chat works end to end;
+the other tabs (Feed, Goals, Ideas, Tasks, Mail, Files) show a
+"not yet" message for now. See `docs/APP-DESIGN.md` for the layout,
+keys (`Tab` browse chats, `^K` go anywhere, `/` commands, `^N` new
+chat, `F1` help) and what v1 covers.
+
+```bash
+evx app
+```
+
+Needs a saved session first (`evx login`). Run it in Windows Terminal
+(or another modern terminal) — the legacy Windows console does not
+render Textual apps well.
+
 ## Background renewal
 
 Only the server can issue a cookie, so the script cannot mint a new
@@ -133,8 +151,10 @@ evx install-cron                 # print the crontab line (WSL / no systemd)
 - [x] Noise tunnel + protobuf (`gateway.py`) — verified against a fake
       server; live test still pending on a real machine
 - [x] `send` / chat (one message, reply via `chat.history` polling)
-- [x] 96 unit tests with mocked HTTP, mocked browser and a fake gateway
-      server (`python -m unittest discover -s tests`)
+- [x] Full-screen app (`app.py`, Textual) — Chat fully working; other
+      tabs show a "not yet" message; live test still pending on a real machine
+- [x] 122 unit tests with mocked HTTP, mocked browser, a fake gateway
+      and Textual pilot tests (`python -m unittest discover -s tests`)
 
 ## Security
 

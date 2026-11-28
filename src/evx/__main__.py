@@ -426,6 +426,25 @@ def cmd_send(args):
     return 0
 
 
+def cmd_app(args):
+    """Launch the full-screen Textual app.
+
+    Requires a saved session from `evx login` first; the login itself
+    needs a browser, which the app cannot do.
+    """
+    try:
+        sess = login_from_file(vm_id=args.vm_id)
+    except (AuthError, CookieError, OSError) as e:
+        _err(f"{e} (run `evx login` first)")
+        return 2
+    except VMUnavailable as e:
+        _err(str(e))
+        return 3
+    from .app import EvxApp
+    EvxApp(sess).run()
+    return 0
+
+
 def cmd_status(args):
     try:
         cookies = load_cookies(DEFAULT_COOKIE_FILE)
@@ -566,6 +585,7 @@ def main(argv=None):
                "  evx doctor                diagnose the login pipeline\n"
                "  evx send 'hola'            send one chat message, print the reply\n"
                "  evx send --file notes.md   send a file's contents as the message\n"
+               "  evx app                   open the full-screen chat app\n"
                "  evx login --firefox       export the browser session and verify it\n"
                "  evx export-cookies        write the session as a cookies.txt file\n"
                "  evx export-cookies --browser all\n"
@@ -606,6 +626,10 @@ def main(argv=None):
     psend.add_argument("--vm-id", metavar="ID",
                        help="use this VM instead of discovering it")
     psend.set_defaults(func=cmd_send)
+    papp = sub.add_parser("app", help="open the full-screen chat app")
+    papp.add_argument("--vm-id", metavar="ID",
+                      help="use this VM instead of discovering it")
+    papp.set_defaults(func=cmd_app)
     ps = sub.add_parser("status", help="say whether the saved cookies are still alive")
     ps.set_defaults(func=cmd_status)
     pdoc = sub.add_parser("doctor",
