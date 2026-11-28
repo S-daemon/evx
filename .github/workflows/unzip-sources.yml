@@ -1,0 +1,26 @@
+name: unzip-sources
+on:
+  push:
+    paths:
+      - 'evx-sources.zip'
+  workflow_dispatch:
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip sources
+        run: |
+          unzip -o evx-sources.zip
+          rm evx-sources.zip
+      - name: Commit sources
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -- .github/workflows/unzip-sources.yml
+          git add -A
+          git commit -m "evx v0.5.1/v0.5.2: evx sessions command, send freeze fix, hide read-only app channels" || echo "nothing to commit"
+          git pull --rebase origin main
+          git push
