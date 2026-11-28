@@ -445,6 +445,38 @@ def cmd_app(args):
     return 0
 
 
+def cmd_sessions(args):
+    """Print the raw sessions.list response (debug helper).
+
+    Shows every session the server returns, including the ones the app
+    hides (read-only app channels) and whether the main chat is listed.
+    Use it to identify what a channel entry really looks like.
+    """
+    try:
+        sess = login_from_file(vm_id=args.vm_id)
+    except (AuthError, CookieError, OSError) as e:
+        _err(f"{e} (run `evx login` first)")
+        return 2
+    except VMUnavailable as e:
+        _err(str(e))
+        return 3
+    from .gateway import Gateway, GatewayError
+    try:
+        gw = Gateway(sess)
+    except TimeoutError as e:
+        _err(str(e))
+        return 4
+    try:
+        d = gw.call_json("sessions.list")
+    except GatewayError as e:
+        _err(str(e))
+        return 3
+    finally:
+        gw.close()
+    _out(d)
+    return 0
+
+
 def cmd_status(args):
     try:
         cookies = load_cookies(DEFAULT_COOKIE_FILE)
@@ -630,6 +662,11 @@ def main(argv=None):
     papp.add_argument("--vm-id", metavar="ID",
                       help="use this VM instead of discovering it")
     papp.set_defaults(func=cmd_app)
+    psess = sub.add_parser("sessions",
+                           help="print the raw chat list (debug)")
+    psess.add_argument("--vm-id", metavar="ID",
+                       help="use this VM instead of discovering it")
+    psess.set_defaults(func=cmd_sessions)
     ps = sub.add_parser("status", help="say whether the saved cookies are still alive")
     ps.set_defaults(func=cmd_status)
     pdoc = sub.add_parser("doctor",

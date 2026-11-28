@@ -22,6 +22,8 @@ SESSIONS = [
     {"session_id": "t2", "title": "Sourdough lab", "is_thread": True,
      "pinned": False, "archived": False, "updated_at_ms": NOW - 86400_000,
      "unread": 0},
+    {"session_id": "wa", "title": "WhatsApp", "is_thread": True,
+     "pinned": False, "archived": False, "updated_at_ms": NOW, "unread": 0},
     {"session_id": "old", "title": "Archived", "is_thread": True,
      "pinned": False, "archived": True, "updated_at_ms": NOW, "unread": 0},
 ]
@@ -79,16 +81,17 @@ class FakeGateway:
         evs = self.histories.get(session_id, [])
         return evs[-1]["seq"] if evs else 0
 
-    def send_message(self, text, session_id=None, node_id=None, wait=300,
-                     poll=1, quiet=10, on_reply=None):
+    def send_only(self, text, session_id=None, node_id=None):
+        # Like the real server: the message and its reply land in
+        # history, and the app's poll picks them up. No on_reply here —
+        # the app no longer waits for the reply in the send call.
         self.sent.append((session_id, text))
         self.next_seq += 1
         self.histories.setdefault(session_id, []).append(
             _ev(self.next_seq, "message.user", text, "user"))
-        reply = {"seq": self.next_seq + 1, "text": "Reply to: " + text}
-        if on_reply:
-            on_reply(reply)
-        return [reply]
+        self.next_seq += 1
+        self.histories[session_id].append(
+            _ev(self.next_seq, "message.assistant", "Reply to: " + text))
 
     def close(self):
         pass
@@ -124,20 +127,32 @@ class AppPilotTests(unittest.IsolatedAsyncioTestCase):
         app, pilot = await self._launch()
         labels = [str(item.children[0].content)
                   for item in app.query_one("#chat-list", ListView).children]
-        self.assertEqual(len(labels), 3)  # archived hidden
+        self.assertEqual(len(labels), 3)  # archived + WhatsApp channel hidden
         self.assertIn("Main chat", labels[0])
         self.assertIn("Trip to Lisbon", labels[1])  # pinned before the rest
         self.assertIn("Sourdough lab", labels[2])
+        self.assertFalse(any("WhatsApp" in label for label in labels))
         self.assertIn("2", labels[1])  # unread count
         self.assertTrue(any("Your week, at a glance" in t for t in self._texts(app)))
 
-    async def test_send_reply_appears(self):
+    async def test_send_reply_appears_via_poll(self):
         app, pilot = await self._launch()
         await pilot.press("h", "o", "l", "a", "enter")
         ok = await self._wait_until(
+            app, lambda: (None, "hola") in app._gateway.sent
+            and not app._sending)
+        self.assertTrue(ok)
+        # The send returns at once: the input was never disabled while
+        # waiting for the reply (the old freeze).
+        self.assertFalse(app.query_one("#input", Input).disabled)
+        await app._poll_tick()
+        ok = await self._wait_until(
             app, lambda: any("Reply to: hola" in t for t in self._texts(app)))
         self.assertTrue(ok)
-        self.assertEqual(app._gateway.sent, [(None, "hola")])
+        # The widget removal goes through the message pump, so wait for it.
+        ok = await self._wait_until(
+            app, lambda: len(app.query("#thinking")) == 0)
+        self.assertTrue(ok)
 
     async def test_choice_button_sends_option(self):
         app, pilot = await self._launch()
@@ -205,10 +220,13 @@ class AppPilotTests(unittest.IsolatedAsyncioTestCase):
         app, pilot = await self._launch()
         await pilot.press("h", "o", "l", "a", "enter")
         await self._wait_until(
-            app, lambda: any("Reply to: hola" in t for t in self._texts(app)))
-        # Pretend the poll has not seen the send yet, then poll by hand.
-        app._last_seq = 10
+            app, lambda: (None, "hola") in app._gateway.sent
+            and not app._sending)
+        # The poll delivers the echo (consumed) and the reply.
         await app._poll_tick()
+        ok = await self._wait_until(
+            app, lambda: any("Reply to: hola" in t for t in self._texts(app)))
+        self.assertTrue(ok)
         echoes = [t for t in self._texts(app) if t.endswith("\nhola")]
         self.assertEqual(len(echoes), 1)  # the echo only, no duplicate
 

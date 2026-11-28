@@ -94,3 +94,30 @@ class SendCommandTests(unittest.TestCase):
                         side_effect=TimeoutError("gateway connect timed out")):
             rc, _out = self._run(["send", "hola"])
         self.assertEqual(rc, 4)
+
+
+class SessionsCommandTests(unittest.TestCase):
+    def _run(self, argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(argv)
+        return rc, buf.getvalue()
+
+    def test_prints_raw_list(self):
+        gw = mock.Mock()
+        gw.call_json.return_value = {"sessions": [
+            {"session_id": None, "title": "Main chat"},
+            {"session_id": "w1", "title": "WhatsApp"}]}
+        with mock.patch("evx.__main__.login_from_file",
+                        return_value=mock.Mock()), \
+             mock.patch("evx.gateway.Gateway", return_value=gw):
+            rc, out = self._run(["sessions"])
+        self.assertEqual(rc, 0)
+        self.assertIn("WhatsApp", out)  # raw dump shows hidden channels too
+        gw.close.assert_called_once()
+
+    def test_no_saved_session(self):
+        with mock.patch("evx.__main__.login_from_file",
+                        side_effect=AuthError("no cookies")):
+            rc, _out = self._run(["sessions"])
+        self.assertEqual(rc, 2)

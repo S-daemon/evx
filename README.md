@@ -153,7 +153,7 @@ evx install-cron                 # print the crontab line (WSL / no systemd)
 - [x] `send` / chat (one message, reply via `chat.history` polling)
 - [x] Full-screen app (`app.py`, Textual) — Chat fully working; other
       tabs show a "not yet" message; live test still pending on a real machine
-- [x] 122 unit tests with mocked HTTP, mocked browser, a fake gateway
+- [x] 130 unit tests with mocked HTTP, mocked browser, a fake gateway
       and Textual pilot tests (`python -m unittest discover -s tests`)
 
 ## Security

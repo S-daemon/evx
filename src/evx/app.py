@@ -7,8 +7,10 @@ shortcuts — like the screenshot J_F sent. See docs/APP-DESIGN.md.
 One rule governs the gateway use: exactly one consumer of the
 WebSocket. Every gateway call runs through a single worker thread
 (`ThreadPoolExecutor(max_workers=1)`); the UI thread never calls the
-gateway directly, and `send_message`'s `on_reply` callback updates the
-UI through `call_from_thread`.
+gateway directly. Sending uses `send_only`, which opens the stream and
+returns at once — the reply arrives through the 8-second history poll,
+never through a blocking wait: `send_message`'s up-to-300-second wait
+froze the input and chat switching for the whole send.
 """
 import asyncio
 import functools
@@ -171,6 +173,40 @@ def order_sessions(sessions):
         -(s.get("updated_at_ms") or 0)))
 
 
+# Read-only app channels (WhatsApp, Messenger, ...) show up in
+# sessions.list but cannot be chatted with from evx, so the sidebar
+# hides them. The server gives no channel marker in the session data
+# the reference documents, so this matches the title: only a session
+# whose whole title is an app name is hidden ("WhatsApp group" stays).
+CHANNEL_APP_NAMES = frozenset({
+    "whatsapp", "messenger", "instagram", "facebook", "telegram",
+    "signal", "discord", "slack", "threads", "wechat", "line",
+    "viber", "skype", "teams",
+})
+
+
+def is_channel_session(session):
+    """True when the session is a read-only app channel, not a chat."""
+    title = (session.get("title") or "").strip().lower()
+    return title in CHANNEL_APP_NAMES
+
+
+def ensure_main_chat(sessions):
+    """Make sure the main chat is listed first.
+
+    sessions.list does not always return the main chat (it is implicit,
+    session_id None), so the sidebar synthesizes it when missing.
+    A returned main entry counts as present whether it carries
+    session_id None or is_thread False.
+    """
+    for s in sessions:
+        if s.get("session_id") is None or s.get("is_thread") is False:
+            return sessions
+    return [{"session_id": None, "title": "Main chat", "is_thread": False,
+             "pinned": False, "archived": False,
+             "updated_at_ms": 0}] + list(sessions)
+
+
 def parse_command(text):
     """('/help', '') from '/help'; None when the text is not a command."""
     if not text.startswith("/"):
@@ -180,9 +216,15 @@ def parse_command(text):
 
 
 def load_sessions(gw):
-    """All chats, main + threads, ordered for the sidebar."""
+    """All chats, main + threads, ordered for the sidebar.
+
+    Read-only app channels are hidden; the main chat is always first,
+    synthesized when the server does not list it.
+    """
     d = gw.call_json("sessions.list")
-    return order_sessions(d.get("sessions", []))
+    sessions = [s for s in d.get("sessions", [])
+                if not is_channel_session(s)]
+    return order_sessions(ensure_main_chat(sessions))
 
 
 def start_session(gw, title=None):
@@ -398,6 +440,8 @@ class EvxApp(App):
         self._last_seq = 0
         self._sending = False
         self._polling = False
+        self._thinking = False
+        self._thinking_since = None
         self._pending_echoes = []
         self._choice_rows = {}
         self._tab = "Chat"
@@ -502,6 +546,7 @@ class EvxApp(App):
         gen = self._open_gen
         self._active_session_id = session_id
         self._pending_echoes = []
+        self._set_thinking(False)
         self._set_status("online")
         container = self.query_one("#messages", VerticalScroll)
         container.remove_children()
@@ -560,6 +605,8 @@ class EvxApp(App):
             pass
 
     def _set_thinking(self, on) -> None:
+        self._thinking = on
+        self._thinking_since = time.monotonic() if on else None
         if on:
             self.query_one("#messages", VerticalScroll).mount(
                 Static("Muse is thinking…", id="thinking", classes="thinking"))
@@ -568,18 +615,16 @@ class EvxApp(App):
                 w.remove()
         self._scroll_to_end()
 
-    def _on_reply_thread(self, reply) -> None:
-        self.call_from_thread(self._append_reply, reply)
-
-    def _append_reply(self, reply) -> None:
-        self._append_message({"seq": reply["seq"], "role": "assistant",
-                              "text": reply["text"], "at_ms": now_ms(),
-                              "choices": [], "files": []})
-        self._last_seq = max(self._last_seq, reply["seq"])
-
     async def _poll_tick(self) -> None:
         if self._gateway is None or self._sending or self._polling:
             return
+        # The reply never came: stop spinning so the user is not left
+        # staring at "thinking" forever; the reply may still arrive.
+        if self._thinking and self._thinking_since is not None and \
+                time.monotonic() - self._thinking_since > 120:
+            self._set_thinking(False)
+            self._append_system("(still no reply — it may arrive shortly; "
+                                "you can keep writing)")
         self._polling = True
         try:
             events = await self._gw_call(
@@ -599,9 +644,16 @@ class EvxApp(App):
                 self._pending_echoes.remove(msg["text"])
                 continue
             self._append_message(msg)
+            if msg["role"] == "assistant":
+                self._set_thinking(False)
 
     # -- sending ---------------------------------------------------------------
     async def _send_text(self, text) -> None:
+        # Send-only: `send_only` opens the stream and returns at once, so
+        # the input stays live and chats stay switchable while the reply
+        # is on its way; the 8-second poll delivers it. The old path
+        # waited here for the reply (up to 300 s) with the input disabled,
+        # which froze the app.
         if self._sending or self._gateway is None:
             return
         self._sending = True
@@ -609,25 +661,14 @@ class EvxApp(App):
                               "at_ms": now_ms(), "choices": [], "files": []})
         self._pending_echoes.append(text)
         self._set_thinking(True)
-        inp = self.query_one("#input", Input)
-        inp.disabled = True
         try:
-            replies = await self._gw_call(self._send_message_bg, text)
+            await self._gw_call(self._gateway.send_only, text,
+                                self._active_session_id)
         except (GatewayError, TimeoutError) as e:
-            self._append_system(f"Send failed: {e}")
-            replies = None
-        finally:
             self._set_thinking(False)
-            inp.disabled = False
-            inp.focus()
+            self._append_system(f"Send failed: {e}")
+        finally:
             self._sending = False
-        if replies is not None and not replies:
-            self._append_system("(no reply within the wait time; check later)")
-
-    def _send_message_bg(self, text):
-        return self._gateway.send_message(
-            text, session_id=self._active_session_id,
-            on_reply=self._on_reply_thread)
 
     async def _attach_file(self, path) -> None:
         try:

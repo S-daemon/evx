@@ -53,7 +53,15 @@ same; the code is evx's own.
   `updated_at_ms` desc, archived hidden. Main chat and side chats
   (threads, `is_thread`) are all listed; selecting one switches the
   active `session_id`. Each row shows the title, a relative age
-  (`4m`, `2h`, `1d`), and an unread count when > 0.
+  (`4m`, `2h`, `1d`), and an unread count when > 0. The main chat is
+  always listed first: when `sessions.list` does not return it (it is
+  implicit), the app synthesizes the row (`session_id` null). Read-only
+  app channels (WhatsApp, Messenger, ...) are hidden: the server gives
+  no channel marker in the session data the reference documents, so the
+  filter matches the whole title against a list of app names
+  (`is_channel_session`); a chat merely about an app stays. `evx
+  sessions` prints the raw list, so a channel entry's real fields can
+  be identified and the filter replaced with a proper marker.
 - **Message list:** a scrollable list. Each message shows `Role  time`
   and the text. User messages are right-aligned in the screenshot; v1
   keeps them left-aligned with a `You` label (alignment is cosmetic,
@@ -127,9 +135,16 @@ call through a single worker thread:
 
 - `EvxApp` owns a `ThreadPoolExecutor(max_workers=1)`. Every gateway
   call is `await loop.run_in_executor(executor, fn)`.
-- `send_message` runs in that thread; its `on_reply` callback is called
-  from the worker thread, so it updates the UI through
-  `app.call_from_thread(...)` — never by touching widgets directly.
+- Sending uses `Gateway.send_only`: it opens `chat.stream` with
+  `{items: [{type: "text", text}], node_id, capabilities: {}, **scope}`
+  and returns at once — no baseline read, no wait loop. The reply
+  arrives in `chat.history` and the 8-second poll delivers it (echo
+  consumed, thinking cleared on the first assistant message). This is
+  deliberate: the old path ran `send_message` here, which waits for the
+  reply (WAIT 300 s, POLL 1 s, QUIET 10 s) inside the single worker
+  thread, with the input disabled — the app froze on every send until
+  the reply arrived. `evx send` (the CLI) still uses `send_message`,
+  where a blocking wait is fine.
 - Startup: `cmd_app` runs `login_from_file()` *before* launching the
   TUI (blocking, like `cmd_send`). No saved session → a clean error
   (`run evx login first`), exit 2, no TUI launched. The app receives a
@@ -138,9 +153,10 @@ call through a single worker thread:
   chat's history.
 - While idle, the app polls the active chat's history every 8 s
   (reference bridge behaviour) so proactive messages appear. The poll
-  is skipped while a send is in flight (`send_message` already polls)
-  and while a poll is already queued.
-- `Gateway.close()` on exit.
+  is skipped while a poll is already queued; a send no longer blocks
+  it (send-only returns at once). If "thinking" has been on for over
+  120 s with no reply, the poll clears it and says so — the reply may
+  still arrive.
 
 ## Message model (from `chat.history` events)
 
@@ -167,9 +183,11 @@ call through a single worker thread:
 `/api/session/list`, confirmed in the 402-route table) and returns rows
 `{session_id, title, is_thread, pinned, archived, updated_at_ms,
 unread}`. Ordering: main chat (`session_id` null) first, then pinned,
-then `updated_at_ms` desc; archived hidden. Switching a chat sets the
-active `session_id` and reloads history (`chat_history(40,
-session_id)`).
+then `updated_at_ms` desc; archived hidden. Read-only app channels
+are hidden by title (`is_channel_session`); the main chat is
+synthesized when the server does not list it (`ensure_main_chat`).
+Switching a chat sets the active `session_id` and reloads history
+(`chat_history(40, session_id)`).
 
 New chat (`start_session(gw, title)`, confirmed routes): `session.start`
 with body `{"method": "/api/session/start", "params": {"origin":
@@ -181,14 +199,18 @@ stale load is dropped instead of overwriting the new chat's messages.
 
 ## Send flow
 
-Same as `evx send`, proven live in v0.4.0: read the baseline `seq`
-(`last_seq`), open `chat.stream` with `{items: [{type: "text",
-text}], node_id, capabilities: {}, **scope}`, then poll `chat.history`
-(WAIT 300 s, POLL 1 s, QUIET 10 s). Replies arrive through `on_reply`
-and are appended live; a `Muse is thinking…` line shows until the
-first reply. Genuine replies are `message.assistant` events with a
-status, non-empty text, `seq` newer than the baseline, and an empty
-`reply_to_message_id` (background pushes are filtered the same way).
+Send-only, proven pattern from `evx send` in v0.4.0: open `chat.stream`
+with `{items: [{type: "text", text}], node_id, capabilities: {},
+**scope}` and return at once (`Gateway.send_only`); the reply arrives
+in `chat.history` and the 8-second poll delivers it. A `Muse is
+thinking…` line shows until the first assistant message; if it has been
+on for over 120 s with no reply, the poll clears it and says so. The
+input is never disabled while waiting. Genuine replies are
+`message.assistant` events with a status, non-empty text, `seq` newer
+than the last seen, and an empty `reply_to_message_id` (background
+pushes are filtered the same way). The CLI's `send_message` still does
+the blocking wait (WAIT 300 s, POLL 1 s, QUIET 10 s) with `on_reply` —
+fine there, but it froze this app, so the app does not use it.
 
 ## Upload (file attach) — what is and is not possible yet
 

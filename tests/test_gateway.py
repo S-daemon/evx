@@ -389,6 +389,20 @@ class SendPollTest(unittest.TestCase):
         self.assertEqual(body["items"], [{"type": "text", "text": "hola"}])
         self.assertIn("node_id", body)
 
+    def test_send_only_opens_stream_without_waiting(self):
+        gw = Gateway.__new__(Gateway)
+        gw.stream = 1
+        opened = []
+        gw._open = lambda method, **kw: opened.append((method, kw.get("body")))
+        gw.last_seq = MagicMock(
+            side_effect=AssertionError("send_only takes no baseline"))
+        gw.send_only("hola", node_id="n1")
+        self.assertEqual(len(opened), 1)
+        method, body = opened[0]
+        self.assertEqual(method, "chat.stream")
+        self.assertEqual(body["items"], [{"type": "text", "text": "hola"}])
+        self.assertEqual(body["node_id"], "n1")
+
     def test_node_id_is_stable_and_saved_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             first = gateway.load_node_id(tmp)

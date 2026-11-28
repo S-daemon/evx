@@ -2,7 +2,8 @@
 import unittest
 from unittest import mock
 
-from evx.app import (events_to_messages, format_age, format_time,
+from evx.app import (ensure_main_chat, events_to_messages, format_age,
+                     format_time, is_channel_session, load_sessions,
                      order_sessions, parse_choices, parse_command,
                      start_session)
 from evx.gateway import GatewayError
@@ -67,6 +68,46 @@ class MessageParsingTests(unittest.TestCase):
         self.assertEqual(parse_choices({"widgets": [
             {"kind": "text", "data": {"options": ["a"]}}]}), [])
         self.assertEqual(parse_choices({}), [])
+
+
+class ChannelFilterTests(unittest.TestCase):
+    def test_app_names_hidden(self):
+        self.assertTrue(is_channel_session({"title": "WhatsApp"}))
+        self.assertTrue(is_channel_session({"title": "  messenger  "}))
+        self.assertTrue(is_channel_session({"title": "TELEGRAM"}))
+
+    def test_near_misses_kept(self):
+        self.assertFalse(is_channel_session({"title": "WhatsApp group"}))
+        self.assertFalse(is_channel_session({"title": "My WhatsApp stuff"}))
+        self.assertFalse(is_channel_session({"title": "Trip to Lisbon"}))
+        self.assertFalse(is_channel_session({"title": None}))
+        self.assertFalse(is_channel_session({}))
+
+    def test_load_sessions_hides_channels_and_adds_main(self):
+        gw = mock.Mock()
+        gw.call_json.return_value = {"sessions": [
+            {"session_id": "t1", "title": "Trip", "is_thread": True,
+             "pinned": False, "archived": False, "updated_at_ms": NOW},
+            {"session_id": "w1", "title": "WhatsApp", "is_thread": True,
+             "pinned": False, "archived": False, "updated_at_ms": NOW},
+        ]}
+        rows = load_sessions(gw)
+        self.assertEqual([r.get("session_id") for r in rows], [None, "t1"])
+        self.assertEqual(rows[0]["title"], "Main chat")
+
+
+class MainChatTests(unittest.TestCase):
+    def test_synthesized_when_missing(self):
+        rows = ensure_main_chat([
+            {"session_id": "a", "title": "A", "is_thread": True}])
+        self.assertEqual(rows[0]["session_id"], None)
+        self.assertEqual(rows[0]["title"], "Main chat")
+
+    def test_not_duplicated_when_present(self):
+        given = [{"session_id": None, "title": "Main chat"}]
+        self.assertIs(ensure_main_chat(given), given)
+        other = [{"session_id": "m", "title": "Main", "is_thread": False}]
+        self.assertIs(ensure_main_chat(other), other)
 
 
 class SessionOrderingTests(unittest.TestCase):

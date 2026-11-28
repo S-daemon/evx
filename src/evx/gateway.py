@@ -487,6 +487,22 @@ class Gateway:
                 deadline = time.time() + quiet
         return replies
 
+    def send_only(self, text, session_id=None, node_id=None):
+        """Open chat.stream with the message and return immediately.
+
+        The reply arrives in chat.history; poll for it with
+        :meth:`new_replies` or :meth:`chat_history`. The app uses this
+        instead of :meth:`send_message`: that one waits up to ``wait``
+        seconds for the reply, which froze the app's input and chat
+        switching for the whole wait.
+        """
+        body = {"items": [{"type": "text", "text": text}],
+                "node_id": node_id or load_node_id(),
+                "capabilities": {}}
+        if session_id:
+            body["session_id"] = session_id
+        self._open("chat.stream", body=body)
+
     def close(self):
         try:
             self.ws.close()
