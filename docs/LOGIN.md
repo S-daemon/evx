@@ -10,6 +10,33 @@ checked against its `docs/PROTOCOL.md` and `src/muse_cli/gateway.py`.
 The gateway API is unversioned and can change without notice; if calls
 start failing, re-derive it from a fresh web bundle.
 
+## The one-command login
+
+`evx login` automates the whole process, so the manual steps below
+are the fallback, not the norm:
+
+1. **Try every source, newest first:** Firefox, every Chromium
+   browser, the running browser over CDP, then the exported
+   `cookies-<browser>.txt` files in `~/.config/evx/`.
+2. **If nothing works, fix it:** evx opens a muse.ai tab itself —
+   through the browser WebSocket (`Target.createTarget`, so it works
+   even when `/json/*` 404s), or in the default browser — waits for
+   the page to load, and tries again. `--no-open` skips this step.
+3. **Save the working session** to `~/.config/evx/cookies.txt` and
+   verify it end to end (auth/check → session → hatch token).
+
+`evx doctor` diagnoses the same pipeline without logging in: which
+browsers have a session, whether CDP answers, whether a muse.ai tab
+is open, which cookies files exist, whether the saved session is
+still valid — each check with the exact command that fixes it.
+
+What still needs you, once: **sign in to muse.ai in the browser**,
+and **enable remote debugging once** in `edge://inspect` (it stays
+on across restarts). evx cannot sign in for you, and it cannot flip
+that toggle itself. After that, `evx login` is one command, and
+`evx keepalive` (every 3 days) plus `evx refresh` keep the session
+alive without you.
+
 ## The flow, in 4 steps
 
 ```

@@ -43,11 +43,93 @@ def _header_from_browser(browser, cdp_host=None):
     return jar_to_header(jar), source
 
 
-def cmd_login(args):
-    """Export the session to ~/.config/evx/cookies.txt and verify the login.
+def _ensure_muse_ai_tab(cdp_host=None, sleep_fn=None):
+    """Make sure a muse.ai tab is open in the running browser.
 
-    --browser auto tries the browsers first, then the exported cookies
-    files (newest first). --browser cookies tries only the files.
+    Returns True when a tab is open (or was just opened). Talks to the
+    browser WebSocket, so it works even when /json/* 404s. The page
+    needs a few seconds to load and set its cookies, so a newly
+    opened tab waits before returning.
+    """
+    import time as _time
+    from .browsers import (devtools_browser_targets, list_targets_ws,
+                           create_target_ws, _cdp_hosts)
+    if sleep_fn is None:
+        sleep_fn = _time.sleep
+    hosts = [cdp_host] if cdp_host else _cdp_hosts()
+    for port, path, _d in devtools_browser_targets():
+        for host in hosts:
+            try:
+                targets = list_targets_ws(host, port, path)
+            except CookieError:
+                continue
+            if any(isinstance(t, dict) and t.get("type") == "page"
+                   and "muse.ai" in (t.get("url") or "")
+                   for t in targets):
+                return True
+            try:
+                create_target_ws(host, port, path, "https://muse.ai/")
+            except CookieError:
+                continue
+            sleep_fn(8)
+            return True
+    return False
+
+
+def _open_muse_ai_in_default_browser(sleep_fn=None):
+    """Open https://muse.ai/ in the OS default browser.
+
+    Returns True when the browser was launched (the page still needs
+    seconds to load, so it waits before returning).
+    """
+    import time as _time
+    import webbrowser
+    if sleep_fn is None:
+        sleep_fn = _time.sleep
+    try:
+        launched = bool(webbrowser.open("https://muse.ai/"))
+    except Exception:  # noqa: BLE001
+        return False
+    if launched:
+        sleep_fn(10)
+    return launched
+
+
+def _attempt_login(args):
+    """(session, source, cookies) from the current browser/files state.
+
+    Returns (None, None, None) when no source holds a working session.
+    Raises VMUnavailable when the cookies are fine but the VM is down
+    (opening a tab will not fix that).
+    """
+    candidates = []
+    try:
+        cookies, source = _header_from_browser(args.browser, args.cdp_host)
+        candidates.append((cookies, source))
+    except CookieError as e:
+        if args.browser != "auto":
+            _err(f"could not read the browser session: {e}")
+            return None, None, None
+        _err(f"no browser session ({e}); trying exported cookies files")
+    if args.browser == "auto":
+        candidates.extend(_file_candidates())
+    for cookies, source in candidates:
+        if "hatch_sess=" not in cookies:
+            continue
+        try:
+            return login(cookies, vm_id=args.vm_id), source, cookies
+        except AuthError:
+            continue
+    return None, None, None
+
+
+def cmd_login(args):
+    """Log in: try the browsers, CDP and the exported files, then fix it.
+
+    When no source works and the browser was not pinned, evx opens a
+    muse.ai tab itself (through the browser WebSocket, or the default
+    browser) and tries again. Use --no-open to skip that step.
+    The working session is saved to ~/.config/evx/cookies.txt.
     """
     if args.firefox:
         args.browser = "firefox"
@@ -74,36 +156,30 @@ def cmd_login(args):
         return 0
     if args.browser == "cookies":
         return _login_from_files(args)
-    candidates = []
     try:
-        cookies, source = _header_from_browser(args.browser, args.cdp_host)
-        candidates.append((cookies, source))
-    except CookieError as e:
-        if args.browser != "auto":
-            _err(f"could not read the browser session: {e}")
-            return 2
-        _err(f"no browser session ({e}); trying exported cookies files")
-    if args.browser == "auto":
-        candidates.extend(_file_candidates())
-    last_err = None
-    for cookies, source in candidates:
-        if "hatch_sess=" not in cookies:
-            continue
-        try:
-            sess = login(cookies, vm_id=args.vm_id)
-        except AuthError as e:
-            last_err = e
-            continue
-        except VMUnavailable as e:
-            _err(str(e))
-            return 3
-        save_cookies(cookies, DEFAULT_COOKIE_FILE)
-        _err(f"session saved from {source}")
-        _out({"ok": True, "vm_id": sess.vm_id})
-        return 0
-    _err("no working session found"
-         + (f": {last_err}" if last_err else ""))
-    return 2
+        sess, source, cookies = _attempt_login(args)
+    except VMUnavailable as e:
+        _err(str(e))
+        return 3
+    if sess is None and args.browser == "auto" and not args.no_open:
+        _err("no working session; opening muse.ai and trying again")
+        fixed = _ensure_muse_ai_tab(cdp_host=args.cdp_host)
+        if not fixed:
+            fixed = _open_muse_ai_in_default_browser()
+        if fixed:
+            try:
+                sess, source, cookies = _attempt_login(args)
+            except VMUnavailable as e:
+                _err(str(e))
+                return 3
+    if sess is None:
+        _err("no working session found (sign in to muse.ai in the browser, "
+             "then run `evx login` again; `evx doctor` says what is missing)")
+        return 2
+    save_cookies(cookies, DEFAULT_COOKIE_FILE)
+    _err(f"session saved from {source}")
+    _out({"ok": True, "vm_id": sess.vm_id})
+    return 0
 
 
 def _login_from_files(args):
@@ -200,6 +276,101 @@ def _export_all(args):
     _out({"ok": bool(exported), "output_dir": out_dir,
           "exported": exported, "failed": failed})
     return 0 if exported else 2
+
+
+def cmd_doctor(args):
+    """Diagnose the whole login pipeline and say how to fix it.
+
+    Checks, in order: Firefox login, Chromium login, CDP endpoint,
+    muse.ai tab open, exported cookies files, saved session. The
+    overall "ok" means a login would work right now (a usable session
+    source exists); each failing check names its fix.
+    """
+    import os
+    from .browsers import (find_cdp_endpoint, devtools_browser_targets,
+                           list_targets_ws, _cdp_hosts)
+    from .cookies import find_cookie_files
+    checks = []
+
+    def check(name, ok, detail, fix=None):
+        checks.append({"check": name, "ok": bool(ok),
+                       "detail": detail, "fix": fix})
+
+    try:
+        _jar, source = read_firefox_cookies()
+        check("firefox", True, f"login found ({source})")
+    except CookieError as e:
+        check("firefox", False, str(e),
+              "sign in to muse.ai in Firefox, then run `evx login`")
+    try:
+        from .browsers import read_chromium_cookies
+        _jar, source = read_chromium_cookies("auto")
+        check("chromium", True, f"login found ({source})")
+    except CookieError as e:
+        check("chromium", False, str(e),
+              "on Windows read Chromium cookies over CDP, or export "
+              "by hand with `evx export-cookies --browser all`")
+    try:
+        host, port = find_cdp_endpoint()
+        check("cdp", True, f"browser answers on {host}:{port}")
+    except CookieError as e:
+        check("cdp", False, str(e),
+              "enable remote debugging in edge://inspect, or start the "
+              "browser with --remote-debugging-port=9222")
+    tab_ok, tab_detail = False, "CDP endpoint not reachable"
+    for port, path, _d in devtools_browser_targets():
+        for host in _cdp_hosts():
+            try:
+                targets = list_targets_ws(host, port, path)
+            except CookieError:
+                continue
+            pages = [t for t in targets
+                     if isinstance(t, dict) and t.get("type") == "page"]
+            muse = [t for t in pages
+                    if "muse.ai" in (t.get("url") or "")]
+            tab_ok = bool(muse)
+            tab_detail = (f"{len(muse)} muse.ai tab(s) open "
+                          f"({len(targets)} targets)" if muse else
+                          f"no muse.ai tab open ({len(targets)} targets)")
+            break
+        if tab_detail != "CDP endpoint not reachable":
+            break
+    check("muse-ai-tab", tab_ok, tab_detail,
+          None if tab_ok else "open muse.ai in a browser tab "
+                             "(or run `evx login`, it opens one)")
+    files = find_cookie_files()
+    if files:
+        import time as _time
+        newest = max(e or 0 for _p, e in files)
+        left = round((newest - _time.time()) / 86400, 1) if newest else None
+        check("cookies-files", True,
+              f"{len(files)} file(s), newest expires in {left} days"
+              if left is not None else f"{len(files)} file(s)")
+    else:
+        check("cookies-files", False, "no exported cookies files",
+              "run `evx export-cookies --browser all`")
+    try:
+        cookies = load_cookies(DEFAULT_COOKIE_FILE)
+        rep = status(cookies)
+        check("saved-session", True,
+              f"valid, vm {rep.get('vm_id')}")
+    except (CookieError, OSError):
+        check("saved-session", False, "no saved session",
+              "run `evx login`")
+    except AuthError:
+        check("saved-session", False, "saved session expired",
+              "run `evx login`")
+    except VMUnavailable as e:
+        check("saved-session", False, f"VM unavailable ({e})",
+              "retry shortly; the VM may be restarting")
+    except Exception as e:  # noqa: BLE001 - network etc.
+        check("saved-session", False, f"could not verify ({e})",
+              "check the network, then run `evx login`")
+    session_sources = ("firefox", "chromium", "muse-ai-tab",
+                       "cookies-files", "saved-session")
+    ok = any(c["ok"] for c in checks if c["check"] in session_sources)
+    _out({"ok": ok, "checks": checks})
+    return 0 if ok else 1
 
 
 def cmd_status(args):
@@ -337,15 +508,18 @@ def main(argv=None):
         prog="evx",
         description="A terminal client for your personal muse.ai agent.",
         epilog="Examples:\n"
-               "  evx login --firefox     export the browser session and verify it\n"
-               "  evx export-cookies      write the session as a cookies.txt file\n"
+               "  evx login                 the one-command login: tries every\n"
+               "                            source, opens a muse.ai tab if needed\n"
+               "  evx doctor                diagnose the login pipeline\n"
+               "  evx login --firefox       export the browser session and verify it\n"
+               "  evx export-cookies        write the session as a cookies.txt file\n"
                "  evx export-cookies --browser all\n"
-               "                          one cookies.txt per browser, in ~/.config/evx/\n"
+               "                            one cookies.txt per browser, in ~/.config/evx/\n"
                "  evx login --browser cookies\n"
-               "                          log in from the exported files, newest first\n"
-               "  evx status              check whether the saved session is still alive\n"
-               "  evx refresh             renew the saved session once\n"
-               "  evx daemon              renew in the background, every 30 minutes",
+               "                            log in from the exported files, newest first\n"
+               "  evx status                check whether the saved session is still alive\n"
+               "  evx refresh               renew the saved session once\n"
+               "  evx daemon                renew in the background, every 30 minutes",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"evx {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -357,6 +531,8 @@ def main(argv=None):
                          "cookies = the exported cookies files, newest first)")
     pl.add_argument("--firefox", action="store_true",
                     help="shorthand for --browser firefox")
+    pl.add_argument("--no-open", action="store_true",
+                    help="do not open a muse.ai tab to fix a missing session")
     pl.add_argument("--cookie-file", metavar="PATH",
                     help="import cookies from this file instead of a browser")
     pl.add_argument("--cdp-host", metavar="HOST",
@@ -366,6 +542,9 @@ def main(argv=None):
     pl.set_defaults(func=cmd_login)
     ps = sub.add_parser("status", help="say whether the saved cookies are still alive")
     ps.set_defaults(func=cmd_status)
+    pdoc = sub.add_parser("doctor",
+                          help="diagnose the login pipeline and say how to fix it")
+    pdoc.set_defaults(func=cmd_doctor)
     pe = sub.add_parser("export-cookies",
                         help="write the browser's muse.ai cookies as a cookies.txt")
     pe.add_argument("--browser", default="auto",

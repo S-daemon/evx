@@ -39,8 +39,12 @@ python3 -m venv .venv
 
 ```bash
 # 1. Sign in to muse.ai in your browser (once, in the normal browser)
-# 2. Export the session and verify the login (auto = newest login wins):
+# 2. The one-command login: tries every source, opens a muse.ai tab
+#    itself if none works, and verifies the login end to end.
 evx login
+
+# Diagnose the pipeline when it fails:
+evx doctor
 
 # Pick a browser explicitly:
 evx login --browser chrome
@@ -51,8 +55,8 @@ evx status
 ```
 
 If no browser can be read directly (e.g. Chromium on Windows without
-remote debugging), hand-export the cookies to a file
-(`a=b; c=d`, JSON, or Netscape jar) and run:
+remote debugging), export the cookies once per browser and let the
+login find them:
 
 ```bash
 evx login --cookie-file ~/cookies.txt
@@ -109,7 +113,7 @@ evx install-cron                 # print the crontab line (WSL / no systemd)
 - [x] Multi-browser reading (Firefox, Chrome, Brave, Edge, Chromium, Arc; CDP on Windows)
 - [x] Background renewal (`refresh`, `daemon`, systemd timer)
 - [x] Keepalive (`keepalive`, 3-day timer / cron, toast notification)
-- [x] 52 unit tests with mocked HTTP and mocked browser (`python -m unittest discover -s tests`)
+- [x] 59 unit tests with mocked HTTP and mocked browser (`python -m unittest discover -s tests`)
 - [ ] Noise tunnel + protobuf (`gateway.py`) — next module
 - [ ] `send` / chat
 

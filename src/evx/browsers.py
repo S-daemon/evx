@@ -405,6 +405,46 @@ def _cdp_get_cookies_via_browser_ws(host, port, ws_path):
     return jar, f"cdp browser ws ({host}:{port})"
 
 
+def _browser_ws_call(host, port, ws_path, method, params=None):
+    """One CDP call over the browser WebSocket; returns the result dict."""
+    from curl_cffi.requests import WebSocket
+    ws_url = f"ws://{host}:{port}{ws_path}"
+    ws = WebSocket()
+    try:
+        try:
+            ws.connect(ws_url, timeout=10)
+        except Exception as e:  # noqa: BLE001
+            raise CookieError(f"could not open the browser WebSocket ({e})")
+        try:
+            return _ws_call(ws, 1, method, params)
+        except CookieError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise CookieError(f"browser WebSocket failed ({e})")
+    finally:
+        try:
+            ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def list_targets_ws(host, port, ws_path):
+    """Target list from the browser WebSocket (no HTTP endpoints)."""
+    result = _browser_ws_call(host, port, ws_path, "Target.getTargets")
+    targets = result.get("targetInfos", [])
+    return targets if isinstance(targets, list) else []
+
+
+def create_target_ws(host, port, ws_path, url):
+    """Open a tab at url through the browser WebSocket; returns targetId."""
+    result = _browser_ws_call(host, port, ws_path, "Target.createTarget",
+                              {"url": url})
+    target_id = result.get("targetId")
+    if not target_id:
+        raise CookieError("Target.createTarget returned no targetId")
+    return target_id
+
+
 def _user_data_dirs():
     """User Data dirs of every Chromium profile found (deduped)."""
     dirs = []
