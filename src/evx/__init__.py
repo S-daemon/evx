@@ -4,4 +4,4 @@ Built by J_F and Muse. It starts with login (cookies -> tokens -> VM);
 chat over the Noise tunnel comes next.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

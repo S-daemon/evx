@@ -74,6 +74,23 @@ finds the port from the `DevToolsActivePort` file. Under WSL, evx tries
 The session is stored in `~/.config/evx/cookies.txt` with mode `0600`.
 Cookies and tokens are never printed.
 
+## Chat
+
+`evx send` opens the encrypted tunnel to your VM (Noise XX + protobuf
+envelopes, see `docs/GATEWAY.md`), sends one message, and prints the
+reply as it arrives. One connection per command.
+
+```bash
+evx send "hola, qué hay de nuevo?"
+evx send --file notes.md        # send a file's contents as the message
+evx send "hola" --wait 60       # give up after 60 s without a reply
+evx send "hola" --session-id <id>   # send in a side chat, not the main chat
+```
+
+The reply comes from polling `chat.history`, not from the live stream
+— history is the source of truth. Needs a saved session first
+(`evx login`).
+
 ## Background renewal
 
 Only the server can issue a cookie, so the script cannot mint a new
@@ -113,9 +130,11 @@ evx install-cron                 # print the crontab line (WSL / no systemd)
 - [x] Multi-browser reading (Firefox, Chrome, Brave, Edge, Chromium, Arc; CDP on Windows)
 - [x] Background renewal (`refresh`, `daemon`, systemd timer)
 - [x] Keepalive (`keepalive`, 3-day timer / cron, toast notification)
-- [x] 59 unit tests with mocked HTTP and mocked browser (`python -m unittest discover -s tests`)
-- [ ] Noise tunnel + protobuf (`gateway.py`) — next module
-- [ ] `send` / chat
+- [x] Noise tunnel + protobuf (`gateway.py`) — verified against a fake
+      server; live test still pending on a real machine
+- [x] `send` / chat (one message, reply via `chat.history` polling)
+- [x] 96 unit tests with mocked HTTP, mocked browser and a fake gateway
+      server (`python -m unittest discover -s tests`)
 
 ## Security
 
@@ -126,4 +145,9 @@ on your own machine.
 ## Credits
 
 Login protocol derived from [muse-cli](https://github.com/nikships/muse-cli)
-(MIT, Nik Ships). `evx` itself is MIT licensed, see `LICENSE`.
+(MIT, Nik Ships). The gateway descriptors (`desc0.bin.b64`, `desc1.bin.b64`
+— base64 text, since the GitHub push path only accepts UTF-8 files)
+and route table (`routes.json`) are generated data extracted from the
+muse.ai web bundle by muse-cli's `scripts/extract_routes.py`, vendored
+here with attribution; do not hand-edit them. `evx` itself is MIT
+licensed, see `LICENSE`.

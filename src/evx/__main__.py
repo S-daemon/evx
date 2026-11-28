@@ -1,8 +1,9 @@
-"""Minimal CLI: `python -m evx login`, `status`, `refresh`, `daemon`,
-`export-cookies`.
+"""Minimal CLI: `python -m evx login`, `send`, `status`, `refresh`,
+`daemon`, `export-cookies`.
 
 Never prints cookies or tokens. It only says whether the login works
-and which VM you got. JSON on stdout, errors on stderr.
+and which VM you got. JSON on stdout, errors on stderr. `evx send`
+prints the chat reply as plain text instead.
 """
 import argparse
 import json
@@ -373,6 +374,58 @@ def cmd_doctor(args):
     return 0 if ok else 1
 
 
+def cmd_send(args):
+    """Send one chat message and print the reply as it arrives.
+
+    Opens the Noise tunnel to the VM (one connection per command),
+    sends via chat.stream, then polls chat.history for the reply.
+    Text comes from the argument or from --file.
+    """
+    if args.file:
+        try:
+            with open(args.file) as fh:
+                text = fh.read()
+        except OSError as e:
+            _err(f"could not read {args.file}: {e}")
+            return 2
+    else:
+        text = args.text
+    if not text or not text.strip():
+        _err("nothing to send (pass the message or --file)")
+        return 2
+    try:
+        sess = login_from_file(vm_id=args.vm_id)
+    except (AuthError, CookieError, OSError) as e:
+        _err(f"{e} (run `evx login` first)")
+        return 2
+    except VMUnavailable as e:
+        _err(str(e))
+        return 3
+    from .gateway import Gateway, GatewayError
+    try:
+        gw = Gateway(sess)
+    except TimeoutError as e:
+        _err(str(e))
+        return 4
+    print("Muse is thinking...", file=sys.stderr)
+    try:
+        replies = gw.send_message(
+            text, session_id=args.session_id, wait=args.wait,
+            on_reply=lambda r: print(f"\nMuse: {r['text']}"))
+    except GatewayError as e:
+        _err(str(e))
+        return 3
+    except TimeoutError as e:
+        _err(str(e))
+        return 4
+    finally:
+        gw.close()
+    if not replies:
+        _err(f"(no reply within {args.wait} seconds; check later)")
+        return 4
+    return 0
+
+
 def cmd_status(args):
     try:
         cookies = load_cookies(DEFAULT_COOKIE_FILE)
@@ -511,6 +564,8 @@ def main(argv=None):
                "  evx login                 the one-command login: tries every\n"
                "                            source, opens a muse.ai tab if needed\n"
                "  evx doctor                diagnose the login pipeline\n"
+               "  evx send 'hola'            send one chat message, print the reply\n"
+               "  evx send --file notes.md   send a file's contents as the message\n"
                "  evx login --firefox       export the browser session and verify it\n"
                "  evx export-cookies        write the session as a cookies.txt file\n"
                "  evx export-cookies --browser all\n"
@@ -540,6 +595,17 @@ def main(argv=None):
     pl.add_argument("--vm-id", metavar="ID",
                     help="use this VM instead of discovering it")
     pl.set_defaults(func=cmd_login)
+    psend = sub.add_parser("send", help="send one chat message and print the reply")
+    psend.add_argument("text", nargs="?", help="the message to send")
+    psend.add_argument("--file", metavar="PATH",
+                       help="send the contents of this file instead")
+    psend.add_argument("--session-id", metavar="ID",
+                       help="send in this side chat instead of the main chat")
+    psend.add_argument("--wait", type=int, default=300, metavar="SECONDS",
+                       help="seconds to wait for the first reply (default: 300)")
+    psend.add_argument("--vm-id", metavar="ID",
+                       help="use this VM instead of discovering it")
+    psend.set_defaults(func=cmd_send)
     ps = sub.add_parser("status", help="say whether the saved cookies are still alive")
     ps.set_defaults(func=cmd_status)
     pdoc = sub.add_parser("doctor",

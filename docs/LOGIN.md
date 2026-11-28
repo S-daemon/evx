@@ -54,7 +54,8 @@ alive without you.
 After this comes the transport (outside the login's scope): a
 WebSocket to `wss://hatch.metaaivm.com/v1/noise?vm_id=..&auth_token=..`
 with a Noise_XX_25519_AESGCM_SHA256 handshake and protobuf envelopes.
-That is the next module (`gateway.py`), not this one.
+That is the gateway module (`src/evx/gateway.py`), documented in
+`docs/GATEWAY.md` and designed in `docs/GATEWAY-DESIGN.md`.
 
 ## Details that matter
 
