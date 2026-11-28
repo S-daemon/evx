@@ -1,6 +1,6 @@
 # evx — a terminal client for muse.ai
 
-A terminal client built by J_F and Muse to talk to your personal
+A terminal client built by Sentry and Muse to talk to your personal
 muse.ai agent without opening the browser. It starts with login; chat
 comes next.
 
