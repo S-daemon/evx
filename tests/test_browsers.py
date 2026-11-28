@@ -219,6 +219,55 @@ class CdpTests(unittest.TestCase):
         for call in fake_ws.send.call_args_list:
             self.assertEqual(call.kwargs.get("flags"), CurlWsFlag.TEXT)
 
+    def test_browser_ws_tolerates_target_without_id(self):
+        """A page target listed under targetId (no id) still attaches."""
+        fake_ws = mock.Mock()
+        fake_ws.recv.side_effect = [
+            (json.dumps({"id": 1, "result": {"targetInfos": [
+                {"targetId": "T1", "type": "page",
+                 "url": "https://muse.ai/chat"}]}}), None),
+            (json.dumps({"id": 2, "result": {"sessionId": "S1"}}), None),
+            (json.dumps({"id": 3, "result": {}}), None),
+            (json.dumps({"id": 4, "result": {"cookies": [
+                {"name": "hatch_sess", "value": "SESS-NOID", "domain": ".muse.ai",
+                 "path": "/", "secure": True, "expires": 4102444800}]}}), None),
+            (json.dumps({"id": 5, "result": {}}), None),
+        ]
+        with mock.patch("evx.browsers.find_cdp_endpoint",
+                        side_effect=CookieError("http dead")), \
+             mock.patch("evx.browsers.devtools_browser_targets",
+                        return_value=[(9222, "/devtools/browser/abc", "C:\\Edge")]), \
+             mock.patch("evx.browsers._cdp_hosts",
+                        return_value=["127.0.0.1"]), \
+             mock.patch("curl_cffi.requests.WebSocket", return_value=fake_ws):
+            jar, _source = browsers.cdp_get_cookies(port=9222)
+        self.assertEqual([c["value"] for c in jar if c["name"] == "hatch_sess"],
+                         ["SESS-NOID"])
+        attach = json.loads(fake_ws.send.call_args_list[1].args[0])
+        self.assertEqual(attach["params"]["targetId"], "T1")
+
+    def test_browser_ws_error_names_targets_seen(self):
+        """No usable page: the error lists what the browser returned."""
+        fake_ws = mock.Mock()
+        fake_ws.recv.side_effect = [
+            (json.dumps({"id": 1, "result": {"targetInfos": [
+                {"type": "page", "url": "https://example.com/"},
+                {"type": "page", "url": "https://muse.ai/chat"}]}}), None),
+        ]
+        with mock.patch("evx.browsers.find_cdp_endpoint",
+                        side_effect=CookieError("http dead")), \
+             mock.patch("evx.browsers.devtools_browser_targets",
+                        return_value=[(9222, "/devtools/browser/abc", "C:\\Edge")]), \
+             mock.patch("evx.browsers._cdp_hosts",
+                        return_value=["127.0.0.1"]), \
+             mock.patch("curl_cffi.requests.WebSocket", return_value=fake_ws):
+            with self.assertRaises(CookieError) as cm:
+                browsers.cdp_get_cookies(port=9222)
+        msg = str(cm.exception)
+        self.assertIn("2 targets", msg)
+        self.assertIn("example.com", msg)
+        self.assertIn("muse.ai", msg)
+
     def test_error_includes_browser_websocket_reason(self):
         """When the WS fallback also fails, the error says why."""
         fake_ws = mock.Mock()

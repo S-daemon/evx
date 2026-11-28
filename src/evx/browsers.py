@@ -353,15 +353,26 @@ def _cdp_get_cookies_via_browser_ws(host, port, ws_path):
 
         try:
             targets = call("Target.getTargets").get("targetInfos", [])
+            if not isinstance(targets, list):
+                targets = []
+            # The page target normally carries "id"; some Edge builds
+            # list it under "targetId" instead. Never index it blindly:
+            # a missing key used to crash here as KeyError('id').
             page = next((t for t in targets
-                         if t.get("type") == "page"
-                         and "muse.ai" in t.get("url", "")), None)
+                         if isinstance(t, dict)
+                         and t.get("type") == "page"
+                         and (t.get("id") or t.get("targetId"))
+                         and "muse.ai" in (t.get("url") or "")), None)
             if page is None:
+                seen = ", ".join(
+                    f"{t.get('type')}/{str(t.get('url', ''))[:40]}"
+                    for t in targets[:8] if isinstance(t, dict))
                 raise CookieError(
-                    f"no muse.ai page open in the browser "
-                    f"({len(targets)} targets)")
+                    f"no usable muse.ai page open in the browser "
+                    f"({len(targets)} targets: {seen or 'none'})")
+            target_id = page.get("id") or page.get("targetId")
             session = call("Target.attachToTarget",
-                           {"targetId": page["id"], "flatten": True}).get("sessionId")
+                           {"targetId": target_id, "flatten": True}).get("sessionId")
             if not session:
                 raise CookieError("could not attach to the muse.ai tab")
             try:
